@@ -1,0 +1,313 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Kısa Dönem Saatlik Yük Tahmini | 1D-CNN + LSTM</title>
+  <script src="https://cdn.plot.ly/plotly-2.35.2.min.js"></script>
+  <script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"></script>
+  <style>
+    :root {
+      --bg: #f1f5f9;
+      --card: #ffffff;
+      --primary: #1d4ed8;
+      --primary-dark: #1e40af;
+      --text: #0f172a;
+      --muted: #64748b;
+      --border: #e2e8f0;
+      --warn-bg: #fffbeb;
+      --warn-border: #f59e0b;
+      --err-bg: #fef2f2;
+      --err-border: #ef4444;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+      padding: 16px;
+    }
+    .container { max-width: 980px; margin: 0 auto; }
+    header {
+      background: linear-gradient(135deg, #0f172a 0%, #1e3a8a 100%);
+      color: #fff;
+      padding: 22px 24px;
+      border-radius: 16px;
+      margin-bottom: 18px;
+      box-shadow: 0 8px 24px rgba(15, 23, 42, 0.14);
+    }
+    header h1 { font-size: 1.35rem; font-weight: 700; margin-bottom: 6px; }
+    header p { font-size: 0.9rem; color: #cbd5e1; }
+    .badge-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+    .badge {
+      font-size: 0.75rem;
+      background: rgba(255, 255, 255, 0.14);
+      padding: 4px 10px;
+      border-radius: 999px;
+      color: #f8fafc;
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 20px;
+      margin-bottom: 18px;
+      box-shadow: 0 2px 8px rgba(15, 23, 42, 0.04);
+    }
+    .tabs {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 8px;
+      margin-bottom: 18px;
+    }
+    .tab-btn {
+      border: 1px solid var(--border);
+      background: #f8fafc;
+      color: var(--text);
+      padding: 11px 8px;
+      border-radius: 10px;
+      font-weight: 600;
+      font-size: 0.88rem;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+    .tab-btn.active {
+      background: var(--primary);
+      color: #fff;
+      border-color: var(--primary);
+    }
+    .tab-panel { display: none; }
+    .tab-panel.active { display: block; }
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 12px;
+      margin-bottom: 12px;
+    }
+    label {
+      display: block;
+      font-size: 0.82rem;
+      font-weight: 600;
+      color: #334155;
+      margin-bottom: 5px;
+    }
+    input {
+      width: 100%;
+      padding: 10px 12px;
+      border: 1px solid #cbd5e1;
+      border-radius: 9px;
+      font-size: 0.94rem;
+      background: #fff;
+    }
+    input:focus { outline: 2px solid #93c5fd; border-color: var(--primary); }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      background: var(--primary);
+      color: #fff;
+      border: none;
+      padding: 11px 18px;
+      border-radius: 10px;
+      font-size: 0.94rem;
+      font-weight: 600;
+      cursor: pointer;
+      width: 100%;
+      margin-top: 6px;
+    }
+    .btn:hover { background: var(--primary-dark); }
+    .btn:disabled { opacity: 0.6; cursor: not-allowed; }
+    .btn-secondary {
+      background: #f1f5f9;
+      color: #1e293b;
+      border: 1px solid #cbd5e1;
+      width: auto;
+      padding: 8px 14px;
+      font-size: 0.84rem;
+    }
+    .btn-secondary:hover { background: #e2e8f0; }
+    .note {
+      font-size: 0.8rem;
+      color: var(--muted);
+      margin-top: 10px;
+    }
+    .alert {
+      padding: 12px 14px;
+      border-radius: 10px;
+      font-size: 0.86rem;
+      margin-bottom: 14px;
+      display: none;
+    }
+    .alert.error { display: block; background: var(--err-bg); border: 1px solid var(--err-border); color: #991b1b; }
+    .alert.warn { display: block; background: var(--warn-bg); border: 1px solid var(--warn-border); color: #92400e; }
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+      gap: 10px;
+      margin-bottom: 16px;
+    }
+    .kpi {
+      background: #f8fafc;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px;
+    }
+    .kpi .k-label { font-size: 0.76rem; color: var(--muted); font-weight: 600; }
+    .kpi .k-val { font-size: 1.15rem; font-weight: 700; margin-top: 2px; color: var(--text); }
+    .kpi .k-sub { font-size: 0.76rem; color: #475569; }
+    #chart { width: 100%; height: 420px; }
+    .result-header {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+    .table-wrap { overflow-x: auto; margin-top: 14px; max-height: 320px; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.84rem; }
+    th, td { padding: 8px 10px; border-bottom: 1px solid var(--border); text-align: right; }
+    th:first-child, td:first-child { text-align: left; }
+    th { background: #f8fafc; position: sticky; top: 0; font-weight: 600; }
+    .hidden { display: none; }
+    footer { text-align: center; font-size: 0.78rem; color: var(--muted); margin: 18px 0 8px; line-height: 1.6; }
+    @media (max-width: 560px) {
+      .tab-btn { font-size: 0.78rem; padding: 10px 4px; }
+      #chart { height: 340px; }
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <h1>Elektrik Sistemlerinde Kısa Dönem Saatlik Yük Tahmini</h1>
+      <p>Melez 1D-CNN + LSTM Noktasal ve Olasılıksal Kuantil Regresyon (%80 Güven Koridoru) Web Uygulaması</p>
+      <div class="badge-row">
+        <span class="badge">Girdi: Son 168 Saat</span>
+        <span class="badge">Çıktı: Gelecek 24 Saat</span>
+        <span class="badge">EPİAŞ Ulusal İletim Şebekesi (MWh)</span>
+        <span id="model-status" class="badge">Model yükleniyor...</span>
+      </div>
+    </header>
+
+    <div class="card">
+      <div class="tabs">
+        <button class="tab-btn active" data-tab="tab-epias">EPİAŞ Canlı API</button>
+        <button class="tab-btn" data-tab="tab-csv">CSV / Excel Yükle</button>
+        <button class="tab-btn" data-tab="tab-demo">Hızlı Demo</button>
+      </div>
+
+      <div id="error-box" class="alert"></div>
+
+      <!-- SEKME 1: EPİAŞ CANLI API -->
+      <div id="tab-epias" class="tab-panel active">
+        <div class="grid-2">
+          <div>
+            <label for="epias-user">EPİAŞ E-posta / Kullanıcı Adı</label>
+            <input id="epias-user" type="text" placeholder="ornek@eposta.com" autocomplete="username" />
+          </div>
+          <div>
+            <label for="epias-pass">EPİAŞ Şifre</label>
+            <input id="epias-pass" type="password" placeholder="••••••••" autocomplete="current-password" />
+          </div>
+        </div>
+        <div class="grid-2">
+          <div>
+            <label for="epias-date">Bitiş Tarihi (İsteğe Bağlı — Boşsa En Güncel Veri)</label>
+            <input id="epias-date" type="date" />
+          </div>
+        </div>
+        <button id="btn-epias" class="btn">EPİAŞ'tan Son 168 Saati Çek ve 24 Saat Tahmin Et</button>
+        <p class="note">
+          Gizlilik Notu: EPİAŞ giriş bilgileriniz kaydedilmez; yalnızca o anlık geçici oturum bileti (TGT) almak için kullanılır ve işlem tamamlandığında bellekten silinir.
+        </p>
+      </div>
+
+      <!-- SEKME 2: CSV / EXCEL YÜKLE -->
+      <div id="tab-csv" class="tab-panel">
+        <div style="margin-bottom: 12px;">
+          <label for="csv-file">EPİAŞ Tüketim Veri Dosyası (.csv, .xlsx, .xls — En az 168 saat, MWh)</label>
+          <input id="csv-file" type="file" accept=".csv,.xlsx,.xls,.txt" />
+        </div>
+        <button id="btn-csv" class="btn">Dosyayı Analiz Et ve 24 Saat Tahmin Et</button>
+        <div style="margin-top: 10px;">
+          <button id="btn-sample-epias" type="button" class="btn btn-secondary">Örnek 168 Saatlik EPİAŞ CSV İndir</button>
+        </div>
+        <p class="note">
+          Sistem dosyadaki son 168 saatlik tüketim sütununu otomatik algılar; eksik veri veya 0 MWh kesintilerini raporlar.
+        </p>
+      </div>
+
+      <!-- SEKME 3: HIZLI DEMO -->
+      <div id="tab-demo" class="tab-panel">
+        <p style="font-size: 0.9rem; color: #334155; margin-bottom: 12px;">
+          Telefonunuzda hazır veri dosyası veya EPİAŞ hesabınız yoksa, gerçek eğitilmiş 1D-CNN + LSTM ağırlıklarını temsili bir haftalık ulusal tüketim profiliyle tek tıkla test edebilirsiniz.
+        </p>
+        <button id="btn-demo-epias" class="btn">EPİAŞ (MWh) Hızlı Demo Çalıştır</button>
+      </div>
+    </div>
+
+    <!-- SONUÇ ALANI -->
+    <div id="results-card" class="card hidden">
+      <div class="result-header">
+        <div>
+          <h2 id="res-title" style="font-size: 1.08rem;">Tahmin Sonuçları</h2>
+          <span id="res-source" style="font-size: 0.82rem; color: var(--muted);"></span>
+        </div>
+        <button id="btn-download-csv" class="btn btn-secondary">Tahminleri CSV İndir</button>
+      </div>
+
+      <div id="warn-box" class="alert"></div>
+
+      <div class="kpi-grid">
+        <div class="kpi">
+          <div class="k-label">Puant (Tepe) Yük</div>
+          <div id="kpi-peak" class="k-val">-</div>
+          <div id="kpi-peak-hr" class="k-sub">-</div>
+        </div>
+        <div class="kpi">
+          <div class="k-label">Taban (En Düşük) Yük</div>
+          <div id="kpi-min" class="k-val">-</div>
+          <div id="kpi-min-hr" class="k-sub">-</div>
+        </div>
+        <div class="kpi">
+          <div class="k-label">24 Saat Ortalama</div>
+          <div id="kpi-mean" class="k-val">-</div>
+          <div id="kpi-band" class="k-sub">-</div>
+        </div>
+        <div class="kpi">
+          <div class="k-label">Veri Kalitesi (0 MWh)</div>
+          <div id="kpi-zero" class="k-val">-</div>
+          <div id="kpi-time" class="k-sub">-</div>
+        </div>
+      </div>
+
+      <div id="chart"></div>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Saat</th>
+              <th>Noktasal Tahmin</th>
+              <th>Alt Sınır (q10)</th>
+              <th>Medyan (q50)</th>
+              <th>Üst Sınır (q90)</th>
+            </tr>
+          </thead>
+          <tbody id="res-tbody"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <footer>
+      Veri Kaynağı: EPİAŞ Şeffaflık Platformu · Melez 1D-CNN + LSTM Kısa Dönem Saatlik Yük Tahmini<br />
+      Bu uygulama yalnızca akademik araştırma ve gösterim amaçlıdır; üretilen tahminler ticari veya operasyonel karar tavsiyesi niteliği taşımaz.
+    </footer>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>
