@@ -1,10 +1,18 @@
 let MODEL_BUNDLE = null;
 let LAST_RESULT = null;
+let HISTORY = [];
+let ACTIVE_HISTORY_ID = null;
+
+const HISTORY_KEY = "epias_yuk_tahmin_history_v1";
+const MAX_HISTORY = 3;
 
 // ---------------------------------------------------------
-// 1. EĞİTİLMİŞ AĞIRLIKLARI YÜKLEME
+// 1. EĞİTİLMİŞ AĞIRLIKLARI VE GEÇMİŞİ YÜKLEME
 // ---------------------------------------------------------
 async function initModels() {
+  loadHistory();
+  renderHistory();
+
   const statusEl = document.getElementById("model-status");
   try {
     const res = await fetch("models_weights.json");
@@ -16,6 +24,73 @@ async function initModels() {
     statusEl.textContent = "Model yükleme hatası";
     showError("Model ağırlıkları yüklenemedi: " + err.message);
   }
+}
+
+function loadHistory() {
+  try {
+    const raw = localStorage.getItem(HISTORY_KEY);
+    if (!raw) return;
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) HISTORY = parsed.slice(0, MAX_HISTORY);
+  } catch {
+    HISTORY = [];
+  }
+}
+
+function saveHistory() {
+  try {
+    localStorage.setItem(HISTORY_KEY, JSON.stringify(HISTORY.slice(0, MAX_HISTORY)));
+  } catch {
+    // Gizli sekme veya depolama kısıtı varsa sessizce geç
+  }
+}
+
+function addToHistory(res) {
+  HISTORY = [res, ...HISTORY].slice(0, MAX_HISTORY);
+  ACTIVE_HISTORY_ID = res.id;
+  saveHistory();
+  renderHistory();
+}
+
+function renderHistory() {
+  const card = document.getElementById("history-card");
+  const list = document.getElementById("history-list");
+
+  if (!HISTORY.length) {
+    card.classList.add("hidden");
+    list.innerHTML = "";
+    return;
+  }
+
+  card.classList.remove("hidden");
+  const fmtNum = (n) =>
+    n.toLocaleString("tr-TR", { minimumFractionDigits: 0, maximumFractionDigits: 0 });
+
+  list.innerHTML = HISTORY.map((item) => {
+    const peak = Math.max(...item.point);
+    const mean = item.point.reduce((a, b) => a + b, 0) / item.point.length;
+    const isActive = item.id === ACTIVE_HISTORY_ID ? "active" : "";
+    return `
+      <button type="button" class="history-item ${isActive}" data-id="${item.id}">
+        <div class="h-top">
+          <span class="h-tag">${item.modeTag || "Tahmin"}</span>
+          <span class="h-time">${item.savedAt || ""}</span>
+        </div>
+        <div class="h-source" title="${item.source}">${item.source}</div>
+        <div class="h-meta">Puant: <strong>${fmtNum(peak)}</strong> · Ort: ${fmtNum(mean)} ${item.unit}</div>
+      </button>`;
+  }).join("");
+
+  list.querySelectorAll(".history-item").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const found = HISTORY.find((h) => h.id === btn.dataset.id);
+      if (found) {
+        ACTIVE_HISTORY_ID = found.id;
+        renderHistory();
+        renderResult(found, false);
+      }
+    });
+  });
 }
 
 // ---------------------------------------------------------
@@ -167,7 +242,16 @@ function runTrunk(input2D, trunk) {
   return h;
 }
 
-function predictAll(raw168, sourceText, lastDateIso = null) {
+function formatNowTR() {
+  const d = new Date(Date.now() + 3 * 3600 * 1000);
+  const dd = String(d.getUTCDate()).padStart(2, "0");
+  const mm = String(d.getUTCMonth() + 1).padStart(2, "0");
+  const hh = String(d.getUTCHours()).padStart(2, "0");
+  const min = String(d.getUTCMinutes()).padStart(2, "0");
+  return `${dd}.${mm} ${hh}:${min}`;
+}
+
+function predictAll(raw168, sourceText, modeTag, lastDateIso = null) {
   if (!MODEL_BUNDLE || !MODEL_BUNDLE.epias) {
     throw new Error("Model henüz yüklenmedi. Lütfen birkaç saniye bekleyip tekrar deneyin.");
   }
@@ -240,6 +324,9 @@ function predictAll(raw168, sourceText, lastDateIso = null) {
   }
 
   return {
+    id: `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    savedAt: formatNowTR(),
+    modeTag,
     unit: bundle.unit,
     source: sourceText,
     elapsedMs,
@@ -258,11 +345,151 @@ function predictAll(raw168, sourceText, lastDateIso = null) {
 // ---------------------------------------------------------
 // 3. SONUÇLARI EKRANA ÇİZME (PLOTLY + KPI + TABLO)
 // ---------------------------------------------------------
-function renderResult(res) {
+function formatTickLabel(lbl) {
+  const parts = lbl.split(" ");
+  if (parts.length === 2) {
+    return `<b>${parts[1]}</b><br><span style="color:#64748b;font-size:10px">${parts[0]}</span>`;
+  }
+  return `<b>${lbl}</b>`;
+}
+
+function drawChart(res) {
+  const isMobile = window.innerWidth < 640;
+  const allLabels = [...res.histLabels, ...res.predLabels];
+  const lastHistX = res.histLabels[res.histLabels.length - 1];
+  const lastHistY = res.histValues[res.histValues.length - 1];
+
+  // Düzenli, çakışmayan, yatay (0 derece) etiket aralıkları
+  const tickIndices = isMobile
+    ? [0, 12, 23, 35, 47]
+    : [0, 6, 12, 18, 23, 29, 35, 41, 47];
+  const tickVals = tickIndices.map((i) => allLabels[i]);
+  const tickText = tickVals.map(formatTickLabel);
+
+  const traces = [
+    {
+      x: res.histLabels,
+      y: res.histValues,
+      mode: "lines+markers",
+      name: "Son 24 Saat (Gerçekleşen)",
+      line: { color: "#1d4ed8", width: 2.3 },
+      marker: { size: isMobile ? 3 : 4 },
+    },
+    {
+      x: res.predLabels,
+      y: res.q90,
+      mode: "lines",
+      line: { width: 0 },
+      name: "Üst Sınır (q90)",
+      showlegend: false,
+      hoverinfo: "skip",
+    },
+    {
+      x: res.predLabels,
+      y: res.q10,
+      mode: "lines",
+      fill: "tonexty",
+      fillcolor: "rgba(245, 158, 11, 0.25)",
+      line: { width: 0 },
+      name: "%80 Güven Koridoru (q10 - q90)",
+      hoverinfo: "skip",
+    },
+    {
+      x: [lastHistX, ...res.predLabels],
+      y: [lastHistY, ...res.point],
+      mode: "lines+markers",
+      name: "Noktasal Tahmin",
+      line: { color: "#dc2626", width: 2.4, dash: "dash" },
+      marker: { size: isMobile ? 3 : 5 },
+    },
+    {
+      x: res.predLabels,
+      y: res.q50,
+      mode: "lines",
+      name: "Medyan (q50)",
+      line: { color: "#7c3aed", width: 1.8, dash: "dot" },
+    },
+  ];
+
+  Plotly.newPlot(
+    "chart",
+    traces,
+    {
+      margin: {
+        t: 32,
+        r: isMobile ? 12 : 20,
+        b: isMobile ? 86 : 78,
+        l: isMobile ? 48 : 66,
+      },
+      hovermode: isMobile ? "closest" : "x unified",
+      legend: {
+        orientation: "h",
+        x: 0.5,
+        xanchor: "center",
+        y: isMobile ? -0.34 : -0.26,
+        font: { size: isMobile ? 10 : 12 },
+      },
+      xaxis: {
+        type: "category",
+        categoryorder: "array",
+        categoryarray: allLabels,
+        tickmode: "array",
+        tickvals: tickVals,
+        ticktext: tickText,
+        tickangle: 0,
+        tickfont: { size: isMobile ? 10 : 11, color: "#1e293b" },
+        gridcolor: "#eef2f6",
+      },
+      yaxis: {
+        title: isMobile ? "" : `Tüketim (${res.unit})`,
+        tickfont: { size: isMobile ? 10 : 11 },
+        gridcolor: "#e2e8f0",
+      },
+      shapes: [
+        {
+          type: "line",
+          x0: lastHistX,
+          x1: lastHistX,
+          y0: 0,
+          y1: 1,
+          yref: "paper",
+          line: { color: "#64748b", width: 1.5, dash: "dot" },
+        },
+      ],
+      annotations: [
+        {
+          xref: "paper",
+          yref: "paper",
+          x: 0.24,
+          y: 1.07,
+          text: "← Gerçekleşen (Son 24s)",
+          showarrow: false,
+          font: { size: isMobile ? 10 : 12, color: "#1d4ed8" },
+        },
+        {
+          xref: "paper",
+          yref: "paper",
+          x: 0.76,
+          y: 1.07,
+          text: "Tahmin (Gelecek 24s) →",
+          showarrow: false,
+          font: { size: isMobile ? 10 : 12, color: "#dc2626" },
+        },
+      ],
+      paper_bgcolor: "#ffffff",
+      plot_bgcolor: "#ffffff",
+    },
+    { responsive: true, displayModeBar: false }
+  );
+}
+
+function renderResult(res, saveToHistory = true) {
   LAST_RESULT = res;
+  if (saveToHistory) addToHistory(res);
+
   document.getElementById("results-card").classList.remove("hidden");
   document.getElementById("res-title").textContent = `EPİAŞ — 24 Saatlik Yük Tahmini (${res.unit})`;
-  document.getElementById("res-source").textContent = `Kaynak: ${res.source}`;
+  document.getElementById("res-source").textContent = `Kaynak: ${res.source} · ${res.savedAt || ""}`;
 
   const warnBox = document.getElementById("warn-box");
   if (res.warnings.length > 0) {
@@ -289,68 +516,7 @@ function renderResult(res) {
   document.getElementById("kpi-zero").textContent = res.zeroCount === 0 ? "Temiz (0)" : `${res.zeroCount} Anomali`;
   document.getElementById("kpi-time").textContent = `Hesaplama: ${res.elapsedMs} ms`;
 
-  const lastHistX = res.histLabels[res.histLabels.length - 1];
-  const lastHistY = res.histValues[res.histValues.length - 1];
-
-  const traces = [
-    {
-      x: res.predLabels,
-      y: res.q90,
-      mode: "lines",
-      line: { width: 0 },
-      name: "Üst Sınır (q90)",
-      showlegend: false,
-      hoverinfo: "skip",
-    },
-    {
-      x: res.predLabels,
-      y: res.q10,
-      mode: "lines",
-      fill: "tonexty",
-      fillcolor: "rgba(245, 158, 11, 0.25)",
-      line: { width: 0 },
-      name: "%80 Güven Koridoru (q10 - q90)",
-      hoverinfo: "skip",
-    },
-    {
-      x: res.histLabels,
-      y: res.histValues,
-      mode: "lines+markers",
-      name: "Son 24 Saat (Gerçekleşen)",
-      line: { color: "#1d4ed8", width: 2.2 },
-      marker: { size: 4 },
-    },
-    {
-      x: [lastHistX, ...res.predLabels],
-      y: [lastHistY, ...res.point],
-      mode: "lines+markers",
-      name: "Noktasal Tahmin (1D-CNN+LSTM)",
-      line: { color: "#dc2626", width: 2.5, dash: "dash" },
-      marker: { size: 5 },
-    },
-    {
-      x: res.predLabels,
-      y: res.q50,
-      mode: "lines",
-      name: "Medyan Tahmin (q50)",
-      line: { color: "#7c3aed", width: 1.8, dash: "dot" },
-    },
-  ];
-
-  Plotly.newPlot(
-    "chart",
-    traces,
-    {
-      margin: { t: 24, r: 16, b: 60, l: 64 },
-      hovermode: "x unified",
-      legend: { orientation: "h", y: -0.22 },
-      xaxis: { tickangle: -35, gridcolor: "#e2e8f0" },
-      yaxis: { title: `Tüketim (${res.unit})`, gridcolor: "#e2e8f0" },
-      paper_bgcolor: "#ffffff",
-      plot_bgcolor: "#ffffff",
-    },
-    { responsive: true, displayModeBar: false }
-  );
+  drawChart(res);
 
   const tbody = document.getElementById("res-tbody");
   tbody.innerHTML = res.predLabels
@@ -368,6 +534,10 @@ function renderResult(res) {
 
   document.getElementById("results-card").scrollIntoView({ behavior: "smooth" });
 }
+
+window.addEventListener("resize", () => {
+  if (LAST_RESULT) drawChart(LAST_RESULT);
+});
 
 // ---------------------------------------------------------
 // 4. DOSYA OKUMA (CSV / EXCEL) YARDIMCILARI
@@ -456,14 +626,17 @@ function showError(msg) {
   box.textContent = msg;
 }
 
-function makeDemoSeries() {
+function makeDemoSeries(baseMs = Date.now()) {
   const out = [];
   for (let t = 0; t < 168; t++) {
-    const h = t % 24;
-    const daily = -Math.cos((2 * Math.PI * h) / 24);
-    const afternoon = 0.35 * Math.sin((2 * Math.PI * (h - 8)) / 24);
-    const weekend = t >= 120 ? -0.1 : 0.0;
-    const val = 42500 + 7500 * daily + 2200 * afternoon + 42500 * weekend;
+    const ms = baseMs - (167 - t) * 3600 * 1000;
+    const dTR = new Date(ms + 3 * 3600 * 1000);
+    const h = dTR.getUTCHours();
+    const dayOfWeek = dTR.getUTCDay();
+    const daily = -Math.cos((2 * Math.PI * (h - 4)) / 24);
+    const evening = 1400 * Math.exp(-Math.pow((h - 19) / 2.6, 2));
+    const weekend = dayOfWeek === 0 || dayOfWeek === 6 ? -3200 : 0;
+    const val = 40000 + 7000 * daily + evening + weekend;
     out.push(Number(val.toFixed(2)));
   }
   return out;
@@ -487,6 +660,14 @@ document.querySelectorAll(".tab-btn").forEach((btn) => {
     btn.classList.add("active");
     document.getElementById(btn.dataset.tab).classList.add("active");
   });
+});
+
+// Geçmişi Temizle
+document.getElementById("btn-clear-history").addEventListener("click", () => {
+  HISTORY = [];
+  ACTIVE_HISTORY_ID = null;
+  saveHistory();
+  renderHistory();
 });
 
 // EPİAŞ Canlı Butonu
@@ -514,12 +695,11 @@ document.getElementById("btn-epias").addEventListener("click", async () => {
     const data = await resp.json();
     if (!resp.ok) throw new Error(data.error || "EPİAŞ verisi alınamadı.");
 
-    const result = predictAll(
-      data.values,
-      "EPİAŞ Şeffaflık Platformu (Canlı API)",
-      data.lastDate
-    );
-    renderResult(result);
+    const label = endDate
+      ? `EPİAŞ Canlı API (${endDate})`
+      : "EPİAŞ Şeffaflık Platformu (Canlı API)";
+    const result = predictAll(data.values, label, "Canlı API", data.lastDate);
+    renderResult(result, true);
   } catch (err) {
     showError(err.message);
   } finally {
@@ -539,8 +719,8 @@ document.getElementById("btn-csv").addEventListener("click", async () => {
 
   try {
     const values168 = await parseUploadedFile(file);
-    const result = predictAll(values168, `Yüklenen Dosya (${file.name})`);
-    renderResult(result);
+    const result = predictAll(values168, `Dosya: ${file.name}`, "CSV/Excel");
+    renderResult(result, true);
   } catch (err) {
     showError(err.message);
   }
@@ -550,8 +730,14 @@ document.getElementById("btn-csv").addEventListener("click", async () => {
 document.getElementById("btn-demo-epias").addEventListener("click", () => {
   showError("");
   try {
-    const nowIso = new Date().toISOString();
-    renderResult(predictAll(makeDemoSeries(), "Hızlı Demo (Temsili EPİAŞ Profili)", nowIso));
+    const nowMs = Date.now();
+    const result = predictAll(
+      makeDemoSeries(nowMs),
+      "Hızlı Demo (Temsili EPİAŞ Profili)",
+      "Demo",
+      new Date(nowMs).toISOString()
+    );
+    renderResult(result, true);
   } catch (err) {
     showError(err.message);
   }
