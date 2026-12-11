@@ -3,13 +3,23 @@ let LAST_RESULT = null;
 let HISTORY = [];
 let ACTIVE_HISTORY_ID = null;
 
-const HISTORY_KEY = "epias_yuk_tahmin_history_v1";
+const HISTORY_KEY = "epias_yuk_tahmin_history_v2";
 const MAX_HISTORY = 3;
 
+const MODEL_META = {
+  cnn_lstm: { name: "1D-CNN + LSTM", color: "#dc2626", dash: "dash" },
+  ridge: { name: "Ridge (AR-168)", color: "#059669", dash: "solid" },
+  gru: { name: "Masking + GRU", color: "#7c3aed", dash: "dashdot" },
+  transformer: { name: "Hafif Transformer", color: "#ea580c", dash: "solid" },
+  holt_winters: { name: "Holt-Winters", color: "#0891b2", dash: "dot" },
+  seasonal_naive: { name: "Mevsimsel Naif", color: "#64748b", dash: "dot" },
+};
+
 // ---------------------------------------------------------
-// 1. EĞİTİLMİŞ AĞIRLIKLARI VE GEÇMİŞİ YÜKLEME
+// 1. BAŞLATMA, AÇILIR LİSTELER VE GEÇMİŞ
 // ---------------------------------------------------------
 async function initModels() {
+  setupDropdowns();
   loadHistory();
   renderHistory();
 
@@ -18,12 +28,67 @@ async function initModels() {
     const res = await fetch("models_weights.json");
     if (!res.ok) throw new Error("models_weights.json bulunamadı.");
     MODEL_BUNDLE = await res.json();
-    statusEl.textContent = "Model Hazır (EPİAŞ · MWh)";
+    statusEl.textContent = "6 Model Hazır (EPİAŞ · MWh)";
     statusEl.style.background = "rgba(34, 197, 94, 0.25)";
   } catch (err) {
     statusEl.textContent = "Model yükleme hatası";
     showError("Model ağırlıkları yüklenemedi: " + err.message);
   }
+}
+
+function setupDropdowns() {
+  const dds = [
+    { id: "dd-models", fallback: "Yöntem seçin..." },
+    { id: "dd-metrics", fallback: "Ölçüt seçin..." },
+  ];
+
+  dds.forEach(({ id, fallback }) => {
+    const el = document.getElementById(id);
+    const btn = el.querySelector(".dropdown-toggle");
+    const txt = el.querySelector(".dd-text");
+
+    const updateLabel = () => {
+      const checked = Array.from(el.querySelectorAll("input:checked"));
+      if (!checked.length) {
+        txt.textContent = fallback;
+      } else if (checked.length <= 2) {
+        txt.textContent = checked.map((c) => MODEL_META[c.value]?.name || c.value).join(", ");
+      } else {
+        txt.textContent = `${checked.length} adet seçildi`;
+      }
+    };
+
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      document.querySelectorAll(".dropdown").forEach((d) => {
+        if (d !== el) d.classList.remove("open");
+      });
+      el.classList.toggle("open");
+    });
+
+    el.querySelectorAll("input[type='checkbox']").forEach((cb) => {
+      cb.addEventListener("change", updateLabel);
+    });
+    updateLabel();
+  });
+
+  document.addEventListener("click", (e) => {
+    if (!e.target.closest(".dropdown")) {
+      document.querySelectorAll(".dropdown").forEach((d) => d.classList.remove("open"));
+    }
+  });
+}
+
+function getSelectedModels() {
+  return Array.from(document.querySelectorAll("#dd-models input:checked")).map((c) => c.value);
+}
+
+function getSelectedMetrics() {
+  return Array.from(document.querySelectorAll("#dd-metrics input:checked")).map((c) => c.value);
+}
+
+function getHorizon() {
+  return Number(document.getElementById("horizon-select").value) || 24;
 }
 
 function loadHistory() {
@@ -40,9 +105,7 @@ function loadHistory() {
 function saveHistory() {
   try {
     localStorage.setItem(HISTORY_KEY, JSON.stringify(HISTORY.slice(0, MAX_HISTORY)));
-  } catch {
-    // Gizli sekme veya depolama kısıtı varsa sessizce geç
-  }
+  } catch {}
 }
 
 function addToHistory(res) {
@@ -63,21 +126,21 @@ function renderHistory() {
   }
 
   card.classList.remove("hidden");
-  const fmtNum = (n) =>
-    n.toLocaleString("tr-TR", { minimumFractionDigits: 0, maximumFractionDigits: 0 });
+  const fmtNum = (n) => n.toLocaleString("tr-TR", { maximumFractionDigits: 0 });
 
   list.innerHTML = HISTORY.map((item) => {
-    const peak = Math.max(...item.point);
-    const mean = item.point.reduce((a, b) => a + b, 0) / item.point.length;
+    const firstKey = item.selectedModels[0];
+    const pts = item.predictions[firstKey] || [];
+    const peak = pts.length ? Math.max(...pts) : 0;
     const isActive = item.id === ACTIVE_HISTORY_ID ? "active" : "";
     return `
       <button type="button" class="history-item ${isActive}" data-id="${item.id}">
         <div class="h-top">
-          <span class="h-tag">${item.modeTag || "Tahmin"}</span>
+          <span class="h-tag">${item.modeTag} · ${item.horizon}s</span>
           <span class="h-time">${item.savedAt || ""}</span>
         </div>
         <div class="h-source" title="${item.source}">${item.source}</div>
-        <div class="h-meta">Puant: <strong>${fmtNum(peak)}</strong> · Ort: ${fmtNum(mean)} ${item.unit}</div>
+        <div class="h-meta">${item.selectedModels.length} Yöntem · Puant: <strong>${fmtNum(peak)} ${item.unit}</strong></div>
       </button>`;
   }).join("");
 
@@ -94,7 +157,7 @@ function renderHistory() {
 }
 
 // ---------------------------------------------------------
-// 2. GERÇEK 1D-CNN + LSTM İLERİ BESLEME (FORWARD PASS)
+// 2. SİNİR AĞI VE GELENEKSEL MODEL MOTORLARI
 // ---------------------------------------------------------
 function actFn(v, name) {
   if (name === "relu") return v > 0 ? v : 0;
@@ -103,54 +166,39 @@ function actFn(v, name) {
     const c = Math.max(-50, Math.min(50, v));
     return 1.0 / (1.0 + Math.exp(-c));
   }
-  if (name === "hard_sigmoid") {
-    return Math.max(0.0, Math.min(1.0, 0.2 * v + 0.5));
-  }
+  if (name === "hard_sigmoid") return Math.max(0.0, Math.min(1.0, 0.2 * v + 0.5));
   return v;
 }
 
 function runLayer(x, layer) {
   if (layer.type === "Conv1D") {
-    const W = layer.W;
-    const b = layer.b;
-    const K = W.length;
-    const Cin = W[0].length;
-    const Cout = b.length;
-    const T = x.length;
+    const { W, b } = layer;
+    const K = W.length, Cin = W[0].length, Cout = b.length, T = x.length;
     const isSame = layer.padding === "same";
     const padLeft = isSame ? Math.floor((K - 1) / 2) : 0;
     const outT = isSame ? T : T - K + 1;
     const out = new Array(outT);
-
     for (let t = 0; t < outT; t++) {
       const row = new Float64Array(Cout);
       for (let co = 0; co < Cout; co++) row[co] = b[co];
       for (let k = 0; k < K; k++) {
         const idx = t + k - padLeft;
         if (idx >= 0 && idx < T) {
-          const xRow = x[idx];
-          const wk = W[k];
+          const xRow = x[idx], wk = W[k];
           for (let ci = 0; ci < Cin; ci++) {
-            const xVal = xRow[ci];
-            const wci = wk[ci];
-            for (let co = 0; co < Cout; co++) {
-              row[co] += xVal * wci[co];
-            }
+            const xVal = xRow[ci], wci = wk[ci];
+            for (let co = 0; co < Cout; co++) row[co] += xVal * wci[co];
           }
         }
       }
-      for (let co = 0; co < Cout; co++) {
-        row[co] = actFn(row[co], layer.activation);
-      }
+      for (let co = 0; co < Cout; co++) row[co] = actFn(row[co], layer.activation);
       out[t] = row;
     }
     return out;
   }
 
   if (layer.type === "MaxPooling1D") {
-    const p = layer.pool_size;
-    const s = layer.strides;
-    const C = x[0].length;
+    const p = layer.pool_size, s = layer.strides, C = x[0].length;
     const outT = Math.floor((x.length - p) / s) + 1;
     const out = new Array(outT);
     for (let t = 0; t < outT; t++) {
@@ -169,28 +217,19 @@ function runLayer(x, layer) {
   }
 
   if (layer.type === "LSTM") {
-    const W = layer.W;
-    const U = layer.U;
-    const b = layer.b;
-    const units = layer.units;
-    const gates = 4 * units;
-    const Cin = W.length;
-    const h = new Float64Array(units);
-    const c = new Float64Array(units);
-    const z = new Float64Array(gates);
+    const { W, U, b, units } = layer;
+    const gates = 4 * units, Cin = W.length;
+    const h = new Float64Array(units), c = new Float64Array(units), z = new Float64Array(gates);
     const seqOut = layer.return_sequences ? new Array(x.length) : null;
-
     for (let t = 0; t < x.length; t++) {
       for (let g = 0; g < gates; g++) z[g] = b[g];
       const xt = x[t];
       for (let ci = 0; ci < Cin; ci++) {
-        const xv = xt[ci];
-        const wRow = W[ci];
+        const xv = xt[ci], wRow = W[ci];
         for (let g = 0; g < gates; g++) z[g] += xv * wRow[g];
       }
       for (let u = 0; u < units; u++) {
-        const hv = h[u];
-        const uRow = U[u];
+        const hv = h[u], uRow = U[u];
         for (let g = 0; g < gates; g++) z[g] += hv * uRow[g];
       }
       for (let u = 0; u < units; u++) {
@@ -206,6 +245,44 @@ function runLayer(x, layer) {
     return seqOut || h;
   }
 
+  if (layer.type === "GRU") {
+    const { W, U, b, units } = layer;
+    const Cin = W.length;
+    const h = new Float64Array(units);
+    const zGate = new Float64Array(units);
+    const rGate = new Float64Array(units);
+    const hCand = new Float64Array(units);
+
+    for (let t = 0; t < x.length; t++) {
+      const xt = x[t];
+      if (xt[0] === -1.0) continue; // Masking katmanı: -1.0 değerini atla
+
+      for (let u = 0; u < units; u++) {
+        let zv = b[u], rv = b[units + u];
+        for (let ci = 0; ci < Cin; ci++) {
+          zv += xt[ci] * W[ci][u];
+          rv += xt[ci] * W[ci][units + u];
+        }
+        for (let j = 0; j < units; j++) {
+          zv += h[j] * U[j][u];
+          rv += h[j] * U[j][units + u];
+        }
+        zGate[u] = actFn(zv, layer.recurrent_activation);
+        rGate[u] = actFn(rv, layer.recurrent_activation);
+      }
+      for (let u = 0; u < units; u++) {
+        let hv = b[2 * units + u];
+        for (let ci = 0; ci < Cin; ci++) hv += xt[ci] * W[ci][2 * units + u];
+        for (let j = 0; j < units; j++) hv += (rGate[j] * h[j]) * U[j][2 * units + u];
+        hCand[u] = actFn(hv, layer.activation);
+      }
+      for (let u = 0; u < units; u++) {
+        h[u] = zGate[u] * h[u] + (1.0 - zGate[u]) * hCand[u];
+      }
+    }
+    return h;
+  }
+
   if (layer.type === "Flatten") {
     const flat = [];
     for (let t = 0; t < x.length; t++) {
@@ -215,19 +292,15 @@ function runLayer(x, layer) {
   }
 
   if (layer.type === "Dense") {
-    const W = layer.W;
-    const b = layer.b;
+    const { W, b } = layer;
     const outDim = b.length;
     const out = new Float64Array(outDim);
     for (let o = 0; o < outDim; o++) out[o] = b[o];
     for (let i = 0; i < x.length; i++) {
-      const xv = x[i];
-      const wRow = W[i];
+      const xv = x[i], wRow = W[i];
       for (let o = 0; o < outDim; o++) out[o] += xv * wRow[o];
     }
-    for (let o = 0; o < outDim; o++) {
-      out[o] = actFn(out[o], layer.activation);
-    }
+    for (let o = 0; o < outDim; o++) out[o] = actFn(out[o], layer.activation);
     return out;
   }
 
@@ -236,10 +309,264 @@ function runLayer(x, layer) {
 
 function runTrunk(input2D, trunk) {
   let h = input2D;
-  for (const layer of trunk) {
-    h = runLayer(h, layer);
-  }
+  for (const layer of trunk) h = runLayer(h, layer);
   return h;
+}
+
+function runRidge(scaled168, ridge) {
+  const { W, b } = ridge;
+  const out = new Float64Array(b.length);
+  for (let o = 0; o < b.length; o++) {
+    let s = b[o];
+    for (let i = 0; i < scaled168.length; i++) s += scaled168[i] * W[i][o];
+    out[o] = s;
+  }
+  return out;
+}
+
+function layerNorm2D(mat, gamma, beta, eps = 1e-5) {
+  const T = mat.length, D = gamma.length;
+  const out = new Array(T);
+  for (let t = 0; t < T; t++) {
+    const row = mat[t];
+    let mean = 0;
+    for (let d = 0; d < D; d++) mean += row[d];
+    mean /= D;
+    let vr = 0;
+    for (let d = 0; d < D; d++) vr += (row[d] - mean) ** 2;
+    const invStd = 1 / Math.sqrt(vr / D + eps);
+    const oRow = new Float64Array(D);
+    for (let d = 0; d < D; d++) oRow[d] = ((row[d] - mean) * invStd) * gamma[d] + beta[d];
+    out[t] = oRow;
+  }
+  return out;
+}
+
+function runTransformer(scaled168, tr) {
+  // 1. Patch Conv1D (stride=4, kernel=4 -> 42x32)
+  const { W: pcW, b: pcB, strides } = tr.patch_conv;
+  const T = Math.floor(scaled168.length / strides);
+  const D = pcB.length;
+  const x = new Array(T);
+  for (let t = 0; t < T; t++) {
+    const row = new Float64Array(D);
+    for (let d = 0; d < D; d++) {
+      let s = pcB[d];
+      for (let k = 0; k < strides; k++) s += scaled168[t * strides + k] * pcW[k][0][d];
+      row[d] = s + tr.pos_emb[t][d]; // Konumsal kodlama
+    }
+    x[t] = row;
+  }
+
+  // 2. Multi-Head Self-Attention (4 head, key_dim=8)
+  const { num_heads: H, key_dim: Kd, Wq, bq, Wk, bk, Wv, bv, Wo, bo } = tr.mha;
+  const scaleAtt = 1 / Math.sqrt(Kd);
+  const headOuts = Array.from({ length: H }, () => new Array(T));
+
+  for (let h = 0; h < H; h++) {
+    const Q = new Array(T), K = new Array(T), V = new Array(T);
+    for (let t = 0; t < T; t++) {
+      const qt = new Float64Array(Kd), kt = new Float64Array(Kd), vt = new Float64Array(Kd);
+      const xt = x[t];
+      for (let k = 0; k < Kd; k++) {
+        let sq = bq[h][k], sk = bk[h][k], sv = bv[h][k];
+        for (let d = 0; d < D; d++) {
+          const xv = xt[d];
+          sq += xv * Wq[d][h][k];
+          sk += xv * Wk[d][h][k];
+          sv += xv * Wv[d][h][k];
+        }
+        qt[k] = sq; kt[k] = sk; vt[k] = sv;
+      }
+      Q[t] = qt; K[t] = kt; V[t] = vt;
+    }
+
+    for (let i = 0; i < T; i++) {
+      const scores = new Float64Array(T);
+      let maxS = -Infinity;
+      for (let j = 0; j < T; j++) {
+        let dot = 0;
+        for (let k = 0; k < Kd; k++) dot += Q[i][k] * K[j][k];
+        scores[j] = dot * scaleAtt;
+        if (scores[j] > maxS) maxS = scores[j];
+      }
+      let sumExp = 0;
+      for (let j = 0; j < T; j++) {
+        scores[j] = Math.exp(scores[j] - maxS);
+        sumExp += scores[j];
+      }
+      const oVec = new Float64Array(Kd);
+      for (let j = 0; j < T; j++) {
+        const w = scores[j] / sumExp;
+        for (let k = 0; k < Kd; k++) oVec[k] += w * V[j][k];
+      }
+      headOuts[h][i] = oVec;
+    }
+  }
+
+  // Output projection + Residual + LN1
+  const res1 = new Array(T);
+  for (let t = 0; t < T; t++) {
+    const row = new Float64Array(D);
+    for (let d = 0; d < D; d++) {
+      let s = bo[d];
+      for (let h = 0; h < H; h++) {
+        const hv = headOuts[h][t];
+        for (let k = 0; k < Kd; k++) s += hv[k] * Wo[h][k][d];
+      }
+      row[d] = x[t][d] + s;
+    }
+    res1[t] = row;
+  }
+  const x1 = layerNorm2D(res1, tr.ln1.gamma, tr.ln1.beta);
+
+  // 3. FFN (32 -> 64 relu -> 32) + Residual + LN2
+  const res2 = new Array(T);
+  for (let t = 0; t < T; t++) {
+    const h1 = runLayer(x1[t], { type: "Dense", activation: "relu", ...tr.ffn1 });
+    const h2 = runLayer(h1, { type: "Dense", activation: "linear", ...tr.ffn2 });
+    const row = new Float64Array(D);
+    for (let d = 0; d < D; d++) row[d] = x1[t][d] + h2[d];
+    res2[t] = row;
+  }
+  const x2 = layerNorm2D(res2, tr.ln2.gamma, tr.ln2.beta);
+
+  // 4. Projection (32 -> 8 relu) + Flatten + Out (336 -> 24)
+  const flat = [];
+  for (let t = 0; t < T; t++) {
+    const p = runLayer(x2[t], { type: "Dense", activation: "relu", ...tr.tr_proj });
+    for (let j = 0; j < p.length; j++) flat.push(p[j]);
+  }
+  return runLayer(Float64Array.from(flat), { type: "Dense", activation: "linear", ...tr.out });
+}
+
+function runHoltWinters(raw168) {
+  const m = 24;
+  const alpha = 0.25, beta = 0.05, gamma = 0.25;
+  let level = raw168.slice(0, m).reduce((a, b) => a + b, 0) / m;
+  const secondMean = raw168.slice(m, 2 * m).reduce((a, b) => a + b, 0) / m;
+  let trend = (secondMean - level) / m;
+  const season = raw168.slice(0, m).map((v) => v - level);
+
+  for (let t = m; t < raw168.length; t++) {
+    const idx = t % m;
+    const prevLevel = level;
+    level = alpha * (raw168[t] - season[idx]) + (1 - alpha) * (level + trend);
+    trend = beta * (level - prevLevel) + (1 - beta) * trend;
+    season[idx] = gamma * (raw168[t] - level) + (1 - gamma) * season[idx];
+  }
+
+  const out = [];
+  for (let h = 1; h <= 24; h++) {
+    const idx = (raw168.length + h - 1) % m;
+    out.push(Number((level + h * trend + season[idx]).toFixed(2)));
+  }
+  return out;
+}
+
+function runSingleModel(modelKey, raw168, bundle) {
+  const sc = bundle.scaler;
+  const inv = (vec) => Array.from(vec, (v) => Number(((v - sc.min) / sc.scale).toFixed(2)));
+
+  if (modelKey === "seasonal_naive") {
+    return raw168.slice(0, 24).map((v) => Number(v.toFixed(2)));
+  }
+  if (modelKey === "holt_winters") {
+    return runHoltWinters(raw168);
+  }
+
+  const scaled168 = raw168.map((v) => v * sc.scale + sc.min);
+  const x2D = scaled168.map((v) => Float64Array.from([v]));
+
+  if (modelKey === "ridge") {
+    return inv(runRidge(scaled168, bundle.ridge));
+  }
+  if (modelKey === "gru") {
+    // 0 MWh kesintilerini Masking katmanı için -1.0 olarak işaretle
+    const xMasked = raw168.map((v, i) => Float64Array.from([v === 0 ? -1.0 : scaled168[i]]));
+    return inv(runTrunk(xMasked, bundle.gru.trunk));
+  }
+  if (modelKey === "transformer") {
+    return inv(runTransformer(scaled168, bundle.transformer));
+  }
+  if (modelKey === "cnn_lstm") {
+    const point = inv(runTrunk(x2D, bundle.point.trunk));
+    const qOut = runTrunk(x2D, bundle.quantile.trunk);
+    return {
+      point,
+      q10: inv(runLayer(qOut, bundle.quantile.heads.q10)),
+      q50: inv(runLayer(qOut, bundle.quantile.heads.q50)),
+      q90: inv(runLayer(qOut, bundle.quantile.heads.q90)),
+    };
+  }
+  throw new Error("Bilinmeyen model: " + modelKey);
+}
+
+// ---------------------------------------------------------
+// 3. HATA ÖLÇÜTLERİ VE TAHMİN YÖNETİCİSİ
+// ---------------------------------------------------------
+function cleanSeries(rawArr, fallbackMin) {
+  const arr = rawArr.map((v) => (Number.isFinite(v) ? v : NaN));
+  const nanCount = arr.filter((v) => Number.isNaN(v)).length;
+  if (nanCount > 0) {
+    for (let i = 0; i < arr.length; i++) {
+      if (Number.isNaN(arr[i])) {
+        let p = i - 1; while (p >= 0 && Number.isNaN(arr[p])) p--;
+        let n = i + 1; while (n < arr.length && Number.isNaN(arr[n])) n++;
+        if (p >= 0 && n < arr.length) arr[i] = arr[p] + ((arr[n] - arr[p]) * (i - p)) / (n - p);
+        else if (p >= 0) arr[i] = arr[p];
+        else if (n < arr.length) arr[i] = arr[n];
+        else arr[i] = fallbackMin;
+      }
+    }
+  }
+  return { arr, nanCount, zeroCount: arr.filter((v) => v === 0).length };
+}
+
+function calcMetrics(yTrue, yPred, naiveMae, q10 = null, q90 = null) {
+  const n = yTrue.length;
+  let sumAbs = 0, sumSq = 0, sumMape = 0, sumSmape = 0;
+  for (let i = 0; i < n; i++) {
+    const e = yTrue[i] - yPred[i];
+    sumAbs += Math.abs(e);
+    sumSq += e * e;
+    sumMape += Math.abs(e) / Math.max(Math.abs(yTrue[i]), 1e-6);
+    sumSmape += (2 * Math.abs(e)) / Math.max(Math.abs(yTrue[i]) + Math.abs(yPred[i]), 1e-6);
+  }
+  const mae = sumAbs / n;
+  const rmse = Math.sqrt(sumSq / n);
+  const mape = (sumMape / n) * 100;
+  const smape = (sumSmape / n) * 100;
+
+  let r2 = null;
+  if (n > 1) {
+    const meanY = yTrue.reduce((a, b) => a + b, 0) / n;
+    const ssTot = yTrue.reduce((a, b) => a + (b - meanY) ** 2, 0);
+    r2 = ssTot > 1e-6 ? 1 - sumSq / ssTot : null;
+  }
+
+  const mase = naiveMae > 1e-6 ? mae / naiveMae : null;
+  const ple = Math.abs(Math.max(...yTrue) - Math.max(...yPred));
+
+  let picp = null;
+  if (q10 && q90) {
+    let inside = 0;
+    for (let i = 0; i < n; i++) {
+      if (yTrue[i] >= q10[i] && yTrue[i] <= q90[i]) inside++;
+    }
+    picp = (inside / n) * 100;
+  }
+
+  return {
+    MAE: Number(mae.toFixed(2)),
+    RMSE: Number(rmse.toFixed(2)),
+    MAPE: Number(mape.toFixed(2)),
+    sMAPE: Number(smape.toFixed(2)),
+    R2: r2 !== null ? Number(r2.toFixed(4)) : null,
+    MASE: mase !== null ? Number(mase.toFixed(3)) : null,
+    PLE: Number(ple.toFixed(2)),
+    PICP: picp !== null ? Number(picp.toFixed(1)) : null,
+  };
 }
 
 function formatNowTR() {
@@ -251,58 +578,65 @@ function formatNowTR() {
   return `${dd}.${mm} ${hh}:${min}`;
 }
 
-function predictAll(raw168, sourceText, modeTag, lastDateIso = null) {
+function predictAll(rawSeries, sourceText, modeTag, lastDateIso = null) {
   if (!MODEL_BUNDLE || !MODEL_BUNDLE.epias) {
-    throw new Error("Model henüz yüklenmedi. Lütfen birkaç saniye bekleyip tekrar deneyin.");
+    throw new Error("Modeller henüz yüklenmedi. Lütfen birkaç saniye bekleyip tekrar deneyin.");
   }
+
+  const selectedModels = getSelectedModels();
+  if (!selectedModels.length) {
+    throw new Error("Lütfen en az bir tahmin yöntemi seçin.");
+  }
+  const selectedMetrics = getSelectedMetrics();
+  const horizon = getHorizon();
 
   const t0 = performance.now();
   const bundle = MODEL_BUNDLE.epias;
-  const sc = bundle.scaler;
+  const { arr, nanCount, zeroCount } = cleanSeries(rawSeries, bundle.scaler.data_min);
   const warnings = [];
+  if (nanCount > 0) warnings.push(`${nanCount} adet eksik veri doğrusal enterpolasyonla tamamlandı.`);
+  if (zeroCount > 0) warnings.push(`${zeroCount} adet 0 MWh kesinti/anomali tespit edildi (GRU Masking aktif).`);
 
-  const arr = raw168.map((v) => (Number.isFinite(v) ? v : NaN));
-  const nanCount = arr.filter((v) => Number.isNaN(v)).length;
-  if (nanCount > 0) {
-    for (let i = 0; i < arr.length; i++) {
-      if (Number.isNaN(arr[i])) {
-        let prev = i - 1;
-        while (prev >= 0 && Number.isNaN(arr[prev])) prev--;
-        let next = i + 1;
-        while (next < arr.length && Number.isNaN(arr[next])) next++;
-        if (prev >= 0 && next < arr.length) {
-          arr[i] = arr[prev] + ((arr[next] - arr[prev]) * (i - prev)) / (next - prev);
-        } else if (prev >= 0) {
-          arr[i] = arr[prev];
-        } else if (next < arr.length) {
-          arr[i] = arr[next];
-        } else {
-          arr[i] = sc.data_min;
-        }
+  const raw168 = arr.slice(-168);
+  const predictions = {};
+  let q10 = null, q50 = null, q90 = null;
+
+  for (const key of selectedModels) {
+    const out = runSingleModel(key, raw168, bundle);
+    if (key === "cnn_lstm") {
+      predictions[key] = out.point.slice(0, horizon);
+      q10 = out.q10.slice(0, horizon);
+      q50 = out.q50.slice(0, horizon);
+      q90 = out.q90.slice(0, horizon);
+    } else {
+      predictions[key] = out.slice(0, horizon);
+    }
+  }
+
+  // Canlı Geriye Dönük Doğrulama (Backtest) — 192+ saat varsa son 24 saat üzerinde
+  let liveMetrics = null;
+  if (arr.length >= 192 && selectedMetrics.length > 0) {
+    const btIn = arr.slice(-192, -24);
+    const btTrue = arr.slice(-24, -24 + horizon);
+    const btNaive = btIn.slice(0, horizon);
+    const naiveMae = btTrue.reduce((acc, v, i) => acc + Math.abs(v - btNaive[i]), 0) / horizon;
+
+    liveMetrics = {};
+    for (const key of selectedModels) {
+      const btOut = runSingleModel(key, btIn, bundle);
+      if (key === "cnn_lstm") {
+        liveMetrics[key] = calcMetrics(
+          btTrue,
+          btOut.point.slice(0, horizon),
+          naiveMae,
+          btOut.q10.slice(0, horizon),
+          btOut.q90.slice(0, horizon)
+        );
+      } else {
+        liveMetrics[key] = calcMetrics(btTrue, btOut.slice(0, horizon), naiveMae);
       }
     }
-    warnings.push(
-      `Son 168 saatte ${nanCount} adet eksik veri tespit edildi ve doğrusal enterpolasyonla tamamlandı.`
-    );
   }
-
-  const zeroCount = arr.filter((v) => v === 0).length;
-  if (zeroCount > 0) {
-    warnings.push(
-      `Son 168 saatte ${zeroCount} adet 0 ${bundle.unit} gözlemi (olası veri kesintisi/anomali) tespit edildi; bu durum tahmin kararlılığını etkileyebilir.`
-    );
-  }
-
-  const xInput = arr.map((v) => Float64Array.from([v * sc.scale + sc.min]));
-  const inv = (vec) => Array.from(vec, (v) => Number(((v - sc.min) / sc.scale).toFixed(2)));
-
-  const pointScaled = runTrunk(xInput, bundle.point.trunk);
-  const pointPred = inv(pointScaled);
-
-  const qTrunkOut = runTrunk(xInput, bundle.quantile.trunk);
-  const q10Pred = inv(runLayer(qTrunkOut, bundle.quantile.heads.q10));
-  const q50Pred = inv(runLayer(qTrunkOut, bundle.quantile.heads.q50));
-  const q90Pred = inv(runLayer(qTrunkOut, bundle.quantile.heads.q90));
 
   const elapsedMs = Math.round(performance.now() - t0);
 
@@ -317,33 +651,37 @@ function predictAll(raw168, sourceText, modeTag, lastDateIso = null) {
       return `${dd}.${mm} ${hh}:00`;
     };
     histLabels = Array.from({ length: 24 }, (_, i) => fmt(baseMs - (23 - i) * 3600 * 1000));
-    predLabels = Array.from({ length: 24 }, (_, i) => fmt(baseMs + (i + 1) * 3600 * 1000));
+    predLabels = Array.from({ length: horizon }, (_, i) => fmt(baseMs + (i + 1) * 3600 * 1000));
   } else {
     histLabels = Array.from({ length: 24 }, (_, i) => `-${24 - i}s`);
-    predLabels = Array.from({ length: 24 }, (_, i) => `+${i + 1}s`);
+    predLabels = Array.from({ length: horizon }, (_, i) => `+${i + 1}s`);
   }
 
   return {
     id: `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
     savedAt: formatNowTR(),
     modeTag,
+    horizon,
+    selectedModels,
+    selectedMetrics,
     unit: bundle.unit,
     source: sourceText,
     elapsedMs,
     zeroCount,
     warnings,
     histLabels,
-    histValues: arr.slice(-24).map((v) => Number(v.toFixed(2))),
+    histValues: raw168.slice(-24).map((v) => Number(v.toFixed(2))),
     predLabels,
-    point: pointPred,
-    q10: q10Pred,
-    q50: q50Pred,
-    q90: q90Pred,
+    predictions,
+    q10,
+    q50,
+    q90,
+    liveMetrics,
   };
 }
 
 // ---------------------------------------------------------
-// 3. SONUÇLARI EKRANA ÇİZME (PLOTLY + KPI + TABLO)
+// 4. GRAFİK ÇİZİMİ (ZOOM KİLİTLİ + MOBİL UYUMLU)
 // ---------------------------------------------------------
 function formatTickLabel(lbl) {
   const parts = lbl.split(" ");
@@ -359,10 +697,14 @@ function drawChart(res) {
   const lastHistX = res.histLabels[res.histLabels.length - 1];
   const lastHistY = res.histValues[res.histValues.length - 1];
 
-  // Düzenli, çakışmayan, yatay (0 derece) etiket aralıkları
-  const tickIndices = isMobile
-    ? [0, 12, 23, 35, 47]
-    : [0, 6, 12, 18, 23, 29, 35, 41, 47];
+  const totalLen = allLabels.length;
+  const step = isMobile ? Math.max(6, Math.floor(totalLen / 4)) : Math.max(4, Math.floor(totalLen / 8));
+  const tickIndices = [];
+  for (let i = 0; i < totalLen; i += step) tickIndices.push(i);
+  if (!tickIndices.includes(23)) tickIndices.push(23);
+  if (!tickIndices.includes(totalLen - 1)) tickIndices.push(totalLen - 1);
+  tickIndices.sort((a, b) => a - b);
+
   const tickVals = tickIndices.map((i) => allLabels[i]);
   const tickText = tickVals.map(formatTickLabel);
 
@@ -371,63 +713,66 @@ function drawChart(res) {
       x: res.histLabels,
       y: res.histValues,
       mode: "lines+markers",
-      name: "Son 24 Saat (Gerçekleşen)",
+      name: "Gerçekleşen (24s)",
       line: { color: "#1d4ed8", width: 2.3 },
       marker: { size: isMobile ? 3 : 4 },
     },
-    {
-      x: res.predLabels,
-      y: res.q90,
-      mode: "lines",
-      line: { width: 0 },
-      name: "Üst Sınır (q90)",
-      showlegend: false,
-      hoverinfo: "skip",
-    },
-    {
-      x: res.predLabels,
-      y: res.q10,
-      mode: "lines",
-      fill: "tonexty",
-      fillcolor: "rgba(245, 158, 11, 0.25)",
-      line: { width: 0 },
-      name: "%80 Güven Koridoru (q10 - q90)",
-      hoverinfo: "skip",
-    },
-    {
-      x: [lastHistX, ...res.predLabels],
-      y: [lastHistY, ...res.point],
-      mode: "lines+markers",
-      name: "Noktasal Tahmin",
-      line: { color: "#dc2626", width: 2.4, dash: "dash" },
-      marker: { size: isMobile ? 3 : 5 },
-    },
-    {
-      x: res.predLabels,
-      y: res.q50,
-      mode: "lines",
-      name: "Medyan (q50)",
-      line: { color: "#7c3aed", width: 1.8, dash: "dot" },
-    },
   ];
+
+  // 1D-CNN+LSTM seçiliyse %80 güven koridorunu çiz
+  if (res.q10 && res.q90) {
+    traces.push(
+      {
+        x: res.predLabels,
+        y: res.q90,
+        mode: "lines",
+        line: { width: 0 },
+        showlegend: false,
+        hoverinfo: "skip",
+      },
+      {
+        x: res.predLabels,
+        y: res.q10,
+        mode: "lines",
+        fill: "tonexty",
+        fillcolor: "rgba(245, 158, 11, 0.22)",
+        line: { width: 0 },
+        name: "%80 Güven Koridoru",
+        hoverinfo: "skip",
+      }
+    );
+  }
+
+  for (const key of res.selectedModels) {
+    const meta = MODEL_META[key];
+    traces.push({
+      x: [lastHistX, ...res.predLabels],
+      y: [lastHistY, ...res.predictions[key]],
+      mode: "lines+markers",
+      name: meta.name,
+      line: { color: meta.color, width: 2.2, dash: meta.dash },
+      marker: { size: isMobile ? 3 : 5 },
+    });
+  }
 
   Plotly.newPlot(
     "chart",
     traces,
     {
       margin: {
-        t: 32,
-        r: isMobile ? 12 : 20,
-        b: isMobile ? 86 : 78,
-        l: isMobile ? 48 : 66,
+        t: 34,
+        r: isMobile ? 10 : 20,
+        b: isMobile ? 96 : 82,
+        l: isMobile ? 46 : 64,
       },
       hovermode: isMobile ? "closest" : "x unified",
+      dragmode: false, // Zoom ve sürükleme devre dışı
       legend: {
         orientation: "h",
         x: 0.5,
         xanchor: "center",
-        y: isMobile ? -0.34 : -0.26,
-        font: { size: isMobile ? 10 : 12 },
+        y: isMobile ? -0.36 : -0.26,
+        font: { size: isMobile ? 10 : 11 },
       },
       xaxis: {
         type: "category",
@@ -437,11 +782,13 @@ function drawChart(res) {
         tickvals: tickVals,
         ticktext: tickText,
         tickangle: 0,
+        fixedrange: true, // X ekseni zoom kilidi
         tickfont: { size: isMobile ? 10 : 11, color: "#1e293b" },
         gridcolor: "#eef2f6",
       },
       yaxis: {
         title: isMobile ? "" : `Tüketim (${res.unit})`,
+        fixedrange: true, // Y ekseni zoom kilidi
         tickfont: { size: isMobile ? 10 : 11 },
         gridcolor: "#e2e8f0",
       },
@@ -460,18 +807,20 @@ function drawChart(res) {
         {
           xref: "paper",
           yref: "paper",
-          x: 0.24,
-          y: 1.07,
-          text: "← Gerçekleşen (Son 24s)",
+          x: isMobile ? 0.02 : 0.22,
+          xanchor: isMobile ? "left" : "center",
+          y: 1.08,
+          text: isMobile ? "← Gerçek (24s)" : "← Gerçekleşen (Son 24s)",
           showarrow: false,
           font: { size: isMobile ? 10 : 12, color: "#1d4ed8" },
         },
         {
           xref: "paper",
           yref: "paper",
-          x: 0.76,
-          y: 1.07,
-          text: "Tahmin (Gelecek 24s) →",
+          x: isMobile ? 0.98 : 0.78,
+          xanchor: isMobile ? "right" : "center",
+          y: 1.08,
+          text: isMobile ? `Tahmin (${res.horizon}s) →` : `Tahmin (Gelecek ${res.horizon}s) →`,
           showarrow: false,
           font: { size: isMobile ? 10 : 12, color: "#dc2626" },
         },
@@ -479,16 +828,19 @@ function drawChart(res) {
       paper_bgcolor: "#ffffff",
       plot_bgcolor: "#ffffff",
     },
-    { responsive: true, displayModeBar: false }
+    { responsive: true, displayModeBar: false, scrollZoom: false }
   );
 }
 
+// ---------------------------------------------------------
+// 5. SONUÇLARI, METRİKLERİ VE TABLOLARI RENDER ETME
+// ---------------------------------------------------------
 function renderResult(res, saveToHistory = true) {
   LAST_RESULT = res;
   if (saveToHistory) addToHistory(res);
 
   document.getElementById("results-card").classList.remove("hidden");
-  document.getElementById("res-title").textContent = `EPİAŞ — 24 Saatlik Yük Tahmini (${res.unit})`;
+  document.getElementById("res-title").textContent = `EPİAŞ — ${res.horizon} Saatlik Çoklu Yük Tahmini (${res.unit})`;
   document.getElementById("res-source").textContent = `Kaynak: ${res.source} · ${res.savedAt || ""}`;
 
   const warnBox = document.getElementById("warn-box");
@@ -500,36 +852,62 @@ function renderResult(res, saveToHistory = true) {
     warnBox.innerHTML = "";
   }
 
-  const maxVal = Math.max(...res.point);
-  const minVal = Math.min(...res.point);
-  const meanVal = res.point.reduce((a, b) => a + b, 0) / res.point.length;
-  const meanWidth = res.q90.reduce((acc, v, i) => acc + (v - res.q10[i]), 0) / res.q90.length;
-
+  const primaryKey = res.selectedModels[0];
+  const primaryPts = res.predictions[primaryKey];
+  const maxVal = Math.max(...primaryPts);
+  const minVal = Math.min(...primaryPts);
+  const meanVal = primaryPts.reduce((a, b) => a + b, 0) / primaryPts.length;
   const fmtNum = (n) => n.toLocaleString("tr-TR", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
   document.getElementById("kpi-peak").textContent = `${fmtNum(maxVal)} ${res.unit}`;
-  document.getElementById("kpi-peak-hr").textContent = `Saat: ${res.predLabels[res.point.indexOf(maxVal)]}`;
+  document.getElementById("kpi-peak-hr").textContent = `${MODEL_META[primaryKey].name} · ${res.predLabels[primaryPts.indexOf(maxVal)]}`;
   document.getElementById("kpi-min").textContent = `${fmtNum(minVal)} ${res.unit}`;
-  document.getElementById("kpi-min-hr").textContent = `Saat: ${res.predLabels[res.point.indexOf(minVal)]}`;
+  document.getElementById("kpi-min-hr").textContent = `Saat: ${res.predLabels[primaryPts.indexOf(minVal)]}`;
   document.getElementById("kpi-mean").textContent = `${fmtNum(meanVal)} ${res.unit}`;
-  document.getElementById("kpi-band").textContent = `Ort. %80 Bant: ±${fmtNum(meanWidth / 2)} ${res.unit}`;
+  document.getElementById("kpi-band").textContent = res.q10
+    ? `Ort. %80 Bant: ±${fmtNum(res.q90.reduce((a, v, i) => a + (v - res.q10[i]), 0) / (2 * res.q90.length))}`
+    : `${res.selectedModels.length} Yöntem Kıyaslandı`;
   document.getElementById("kpi-zero").textContent = res.zeroCount === 0 ? "Temiz (0)" : `${res.zeroCount} Anomali`;
   document.getElementById("kpi-time").textContent = `Hesaplama: ${res.elapsedMs} ms`;
 
   drawChart(res);
 
-  const tbody = document.getElementById("res-tbody");
-  tbody.innerHTML = res.predLabels
-    .map(
-      (lbl, i) => `
-      <tr>
-        <td>${lbl}</td>
-        <td><strong>${fmtNum(res.point[i])}</strong></td>
-        <td>${fmtNum(res.q10[i])}</td>
-        <td>${fmtNum(res.q50[i])}</td>
-        <td>${fmtNum(res.q90[i])}</td>
-      </tr>`
-    )
+  // Hata Ölçütleri Tablosu
+  const mSec = document.getElementById("metrics-section");
+  if (res.liveMetrics && res.selectedMetrics.length > 0) {
+    mSec.classList.remove("hidden");
+    document.getElementById("metrics-sub").textContent = `Son 24 saatlik gerçekleşen veri üzerinde ${res.horizon} saatlik canlı doğrulama`;
+    document.getElementById("metrics-thead").innerHTML =
+      `<tr><th>Yöntem</th>${res.selectedMetrics.map((m) => `<th>${m}</th>`).join("")}</tr>`;
+    document.getElementById("metrics-tbody").innerHTML = res.selectedModels
+      .map((key) => {
+        const mObj = res.liveMetrics[key];
+        const cells = res.selectedMetrics
+          .map((m) => {
+            const val = mObj[m];
+            if (val === null || val === undefined) return "<td>—</td>";
+            if (m === "MAPE" || m === "sMAPE" || m === "PICP") return `<td>%${val}</td>`;
+            return `<td>${val}</td>`;
+          })
+          .join("");
+        return `<tr><td><strong>${MODEL_META[key].name}</strong></td>${cells}</tr>`;
+      })
+      .join("");
+  } else {
+    mSec.classList.add("hidden");
+  }
+
+  // Saatlik Tahmin Tablosu
+  document.getElementById("table-sub").textContent = `Ufuk: ${res.horizon} Saat`;
+  document.getElementById("res-thead").innerHTML =
+    `<tr><th>Saat</th>${res.selectedModels.map((k) => `<th>${MODEL_META[k].name}</th>`).join("")}${res.q10 ? "<th>q10</th><th>q90</th>" : ""}</tr>`;
+
+  document.getElementById("res-tbody").innerHTML = res.predLabels
+    .map((lbl, i) => {
+      const cols = res.selectedModels.map((k) => `<td>${fmtNum(res.predictions[k][i])}</td>`).join("");
+      const qCols = res.q10 ? `<td>${fmtNum(res.q10[i])}</td><td>${fmtNum(res.q90[i])}</td>` : "";
+      return `<tr><td>${lbl}</td>${cols}${qCols}</tr>`;
+    })
     .join("");
 
   document.getElementById("results-card").scrollIntoView({ behavior: "smooth" });
@@ -540,18 +918,15 @@ window.addEventListener("resize", () => {
 });
 
 // ---------------------------------------------------------
-// 4. DOSYA OKUMA (CSV / EXCEL) YARDIMCILARI
+// 6. DOSYA OKUMA, DEMO VE DIŞA AKTARMA (CSV / PNG)
 // ---------------------------------------------------------
 function parseTurkishNumber(val) {
   if (typeof val === "number") return Number.isFinite(val) ? val : NaN;
   if (val === null || val === undefined) return NaN;
   let s = String(val).trim();
   if (!s) return NaN;
-  if (/^-?\d{1,3}(\.\d{3})*(,\d+)?$/.test(s)) {
-    s = s.replace(/\./g, "").replace(",", ".");
-  } else if (/^-?\d+,\d+$/.test(s)) {
-    s = s.replace(",", ".");
-  }
+  if (/^-?\d{1,3}(\.\d{3})*(,\d+)?$/.test(s)) s = s.replace(/\./g, "").replace(",", ".");
+  else if (/^-?\d+,\d+$/.test(s)) s = s.replace(",", ".");
   const n = Number(s);
   return Number.isFinite(n) ? n : NaN;
 }
@@ -559,34 +934,25 @@ function parseTurkishNumber(val) {
 async function parseUploadedFile(file) {
   const name = file.name.toLowerCase();
   let rows = [];
-
   if (name.endsWith(".xlsx") || name.endsWith(".xls")) {
     const buf = await file.arrayBuffer();
     const wb = XLSX.read(buf, { type: "array" });
-    const sheet = wb.Sheets[wb.SheetNames[0]];
-    rows = XLSX.utils.sheet_to_json(sheet, { header: 1, raw: true });
+    rows = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1, raw: true });
   } else {
     const text = await file.text();
     const lines = text.split(/\r?\n/).filter((l) => l.trim().length > 0);
     if (lines.length < 2) throw new Error("Dosyada yeterli satır bulunamadı.");
-    const first = lines[0];
-    const sep = (first.match(/;/g) || []).length >= (first.match(/,/g) || []).length ? ";" : ",";
-    rows = lines.map((line) =>
-      line.split(sep).map((cell) => cell.replace(/^"|"$/g, "").trim())
-    );
+    const sep = (lines[0].match(/;/g) || []).length >= (lines[0].match(/,/g) || []).length ? ";" : ",";
+    rows = lines.map((line) => line.split(sep).map((cell) => cell.replace(/^"|"$/g, "").trim()));
   }
 
-  if (rows.length < 168) {
-    throw new Error(`Dosyada en az 168 saatlik veri olmalıdır (Okunan satır: ${rows.length}).`);
-  }
+  if (rows.length < 168) throw new Error(`Dosyada en az 168 saatlik veri olmalıdır (Okunan: ${rows.length}).`);
 
   const header = rows[0].map((c) => String(c || "").toLowerCase());
   const dataRows = header.some((h) => Number.isNaN(parseTurkishNumber(h))) ? rows.slice(1) : rows;
   const colCount = Math.max(...dataRows.slice(0, 20).map((r) => r.length));
-
   const keywords = ["tüketim", "tuketim", "consumption", "aktif", "güç", "guc", "load", "mw", "yuk", "yük"];
-  let targetCol = header.findIndex((h) => keywords.some((k) => h.includes(k)));
-
+  const targetCol = header.findIndex((h) => keywords.some((k) => h.includes(k)));
   const extractCol = (ci) => dataRows.map((r) => parseTurkishNumber(r[ci]));
 
   let series = null;
@@ -594,42 +960,27 @@ async function parseUploadedFile(file) {
     const cand = extractCol(targetCol);
     if (cand.filter((v) => !Number.isNaN(v)).length >= 168) series = cand;
   }
-
   if (!series) {
     for (let ci = colCount - 1; ci >= 0; ci--) {
       const cand = extractCol(ci);
-      if (cand.filter((v) => !Number.isNaN(v)).length >= 168) {
-        series = cand;
-        break;
-      }
+      if (cand.filter((v) => !Number.isNaN(v)).length >= 168) { series = cand; break; }
     }
   }
-
-  if (!series || series.length < 168) {
-    throw new Error("Dosyada en az 168 saatlik geçerli sayısal yük sütunu bulunamadı.");
-  }
-
-  return series.slice(-168);
+  if (!series || series.length < 168) throw new Error("Geçerli sayısal yük sütunu bulunamadı.");
+  return series.slice(-192);
 }
 
-// ---------------------------------------------------------
-// 5. OLAY DİNLEYİCİLERİ VE ARAYÜZ BAĞLANTILARI
-// ---------------------------------------------------------
 function showError(msg) {
   const box = document.getElementById("error-box");
-  if (!msg) {
-    box.className = "alert";
-    box.textContent = "";
-    return;
-  }
+  if (!msg) { box.className = "alert"; box.textContent = ""; return; }
   box.className = "alert error";
   box.textContent = msg;
 }
 
-function makeDemoSeries(baseMs = Date.now()) {
+function makeDemoSeries(baseMs = Date.now(), length = 192) {
   const out = [];
-  for (let t = 0; t < 168; t++) {
-    const ms = baseMs - (167 - t) * 3600 * 1000;
+  for (let t = 0; t < length; t++) {
+    const ms = baseMs - (length - 1 - t) * 3600 * 1000;
     const dTR = new Date(ms + 3 * 3600 * 1000);
     const h = dTR.getUTCHours();
     const dayOfWeek = dTR.getUTCDay();
@@ -662,7 +1013,6 @@ document.querySelectorAll(".tab-btn").forEach((btn) => {
   });
 });
 
-// Geçmişi Temizle
 document.getElementById("btn-clear-history").addEventListener("click", () => {
   HISTORY = [];
   ACTIVE_HISTORY_ID = null;
@@ -670,22 +1020,16 @@ document.getElementById("btn-clear-history").addEventListener("click", () => {
   renderHistory();
 });
 
-// EPİAŞ Canlı Butonu
 document.getElementById("btn-epias").addEventListener("click", async () => {
   showError("");
   const username = document.getElementById("epias-user").value.trim();
   const password = document.getElementById("epias-pass").value;
   const endDate = document.getElementById("epias-date").value;
-
-  if (!username || !password) {
-    showError("Lütfen EPİAŞ kullanıcı adı ve şifrenizi girin.");
-    return;
-  }
+  if (!username || !password) { showError("Lütfen EPİAŞ kullanıcı adı ve şifrenizi girin."); return; }
 
   const btn = document.getElementById("btn-epias");
   btn.disabled = true;
-  btn.textContent = "EPİAŞ'tan veri çekiliyor ve hesaplanıyor...";
-
+  btn.textContent = "EPİAŞ'tan veri çekiliyor ve modeller çalıştırılıyor...";
   try {
     const resp = await fetch("/.netlify/functions/epias", {
       method: "POST",
@@ -694,70 +1038,79 @@ document.getElementById("btn-epias").addEventListener("click", async () => {
     });
     const data = await resp.json();
     if (!resp.ok) throw new Error(data.error || "EPİAŞ verisi alınamadı.");
-
-    const label = endDate
-      ? `EPİAŞ Canlı API (${endDate})`
-      : "EPİAŞ Şeffaflık Platformu (Canlı API)";
-    const result = predictAll(data.values, label, "Canlı API", data.lastDate);
-    renderResult(result, true);
+    const label = endDate ? `EPİAŞ Canlı API (${endDate})` : "EPİAŞ Şeffaflık Platformu (Canlı API)";
+    renderResult(predictAll(data.values, label, "Canlı API", data.lastDate), true);
   } catch (err) {
     showError(err.message);
   } finally {
     btn.disabled = false;
-    btn.textContent = "EPİAŞ'tan Son 168 Saati Çek ve 24 Saat Tahmin Et";
+    btn.textContent = "EPİAŞ'tan Veriyi Çek ve Seçili Yöntemlerle Tahmin Et";
   }
 });
 
-// CSV / Excel Butonu
 document.getElementById("btn-csv").addEventListener("click", async () => {
   showError("");
   const file = document.getElementById("csv-file").files[0];
-  if (!file) {
-    showError("Lütfen önce bir .csv veya .xlsx dosyası seçin.");
-    return;
-  }
-
+  if (!file) { showError("Lütfen önce bir .csv veya .xlsx dosyası seçin."); return; }
   try {
-    const values168 = await parseUploadedFile(file);
-    const result = predictAll(values168, `Dosya: ${file.name}`, "CSV/Excel");
-    renderResult(result, true);
+    const values = await parseUploadedFile(file);
+    renderResult(predictAll(values, `Dosya: ${file.name}`, "CSV/Excel"), true);
   } catch (err) {
     showError(err.message);
   }
 });
 
-// Demo ve Örnek İndirme Butonları
 document.getElementById("btn-demo-epias").addEventListener("click", () => {
   showError("");
   try {
     const nowMs = Date.now();
-    const result = predictAll(
-      makeDemoSeries(nowMs),
-      "Hızlı Demo (Temsili EPİAŞ Profili)",
-      "Demo",
-      new Date(nowMs).toISOString()
-    );
-    renderResult(result, true);
+    renderResult(predictAll(makeDemoSeries(nowMs, 192), "Hızlı Demo (192s Temsili Profil)", "Demo", new Date(nowMs).toISOString()), true);
   } catch (err) {
     showError(err.message);
   }
 });
 
 document.getElementById("btn-sample-epias").addEventListener("click", () => {
-  const values = makeDemoSeries();
+  const values = makeDemoSeries(Date.now(), 192);
   const lines = ["Saat_Indeks,Tuketim_MWh"];
   values.forEach((v, idx) => lines.push(`${idx + 1},${v}`));
-  triggerDownload(lines.join("\n"), "ornek_epias_168saat.csv");
+  triggerDownload(lines.join("\n"), "ornek_epias_192saat.csv");
 });
 
 document.getElementById("btn-download-csv").addEventListener("click", () => {
   if (!LAST_RESULT) return;
   const r = LAST_RESULT;
-  const lines = [`Saat,Noktasal_${r.unit},Alt_q10_${r.unit},Medyan_q50_${r.unit},Ust_q90_${r.unit}`];
+  const headers = ["Saat", ...r.selectedModels.map((k) => MODEL_META[k].name)];
+  if (r.q10) headers.push("Alt_q10", "Ust_q90");
+  const lines = [headers.join(",")];
   r.predLabels.forEach((lbl, i) => {
-    lines.push(`${lbl},${r.point[i]},${r.q10[i]},${r.q50[i]},${r.q90[i]}`);
+    const row = [lbl, ...r.selectedModels.map((k) => r.predictions[k][i])];
+    if (r.q10) row.push(r.q10[i], r.q90[i]);
+    lines.push(row.join(","));
   });
-  triggerDownload(lines.join("\n"), "epias_tahmin_sonuclari.csv");
+  triggerDownload(lines.join("\n"), `epias_tahmin_${r.horizon}saat.csv`);
+});
+
+document.getElementById("btn-png-desktop").addEventListener("click", () => {
+  if (!LAST_RESULT) return;
+  Plotly.downloadImage("chart", {
+    format: "png",
+    width: 1280,
+    height: 720,
+    scale: 2,
+    filename: `epias_tahmin_masaustu_${LAST_RESULT.horizon}s`,
+  });
+});
+
+document.getElementById("btn-png-mobile").addEventListener("click", () => {
+  if (!LAST_RESULT) return;
+  Plotly.downloadImage("chart", {
+    format: "png",
+    width: 480,
+    height: 640,
+    scale: 2,
+    filename: `epias_tahmin_mobil_${LAST_RESULT.horizon}s`,
+  });
 });
 
 initModels();
