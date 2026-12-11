@@ -3,16 +3,24 @@ let LAST_RESULT = null;
 let HISTORY = [];
 let ACTIVE_HISTORY_ID = null;
 
-const HISTORY_KEY = "epias_yuk_tahmin_history_v2";
+const HISTORY_KEY = "epias_yuk_tahmin_history_v3";
 const MAX_HISTORY = 3;
 
 const MODEL_META = {
   cnn_lstm: { name: "1D-CNN + LSTM", color: "#dc2626", dash: "dash" },
-  ridge: { name: "Ridge (AR-168)", color: "#059669", dash: "solid" },
-  gru: { name: "Masking + GRU", color: "#7c3aed", dash: "dashdot" },
+  tcn: { name: "TCN", color: "#2563eb", dash: "solid" },
+  dlinear: { name: "DLinear", color: "#16a34a", dash: "solid" },
+  mlp: { name: "MLP", color: "#9333ea", dash: "dashdot" },
+  cnn_only: { name: "Tekil 1D-CNN", color: "#db2777", dash: "dash" },
   transformer: { name: "Hafif Transformer", color: "#ea580c", dash: "solid" },
+  gru: { name: "Masking + GRU", color: "#7c3aed", dash: "dashdot" },
+  lstm_only: { name: "Tekil LSTM", color: "#b45309", dash: "dash" },
+  bilstm: { name: "Bi-LSTM", color: "#4f46e5", dash: "dashdot" },
+  svr: { name: "Doğrusal SVR", color: "#059669", dash: "solid" },
+  ridge: { name: "Ridge (AR-168)", color: "#0d9488", dash: "dash" },
   holt_winters: { name: "Holt-Winters", color: "#0891b2", dash: "dot" },
-  seasonal_naive: { name: "Mevsimsel Naif", color: "#64748b", dash: "dot" },
+  wma: { name: "WMA (7 Günlük)", color: "#475569", dash: "dot" },
+  seasonal_naive: { name: "Mevsimsel Naif", color: "#94a3b8", dash: "dot" },
 };
 
 // ---------------------------------------------------------
@@ -28,7 +36,7 @@ async function initModels() {
     const res = await fetch("models_weights.json");
     if (!res.ok) throw new Error("models_weights.json bulunamadı.");
     MODEL_BUNDLE = await res.json();
-    statusEl.textContent = "6 Model Hazır (EPİAŞ · MWh)";
+    statusEl.textContent = "14 Model Hazır (EPİAŞ · MWh)";
     statusEl.style.background = "rgba(34, 197, 94, 0.25)";
   } catch (err) {
     statusEl.textContent = "Model yükleme hatası";
@@ -157,7 +165,7 @@ function renderHistory() {
 }
 
 // ---------------------------------------------------------
-// 2. SİNİR AĞI VE GELENEKSEL MODEL MOTORLARI
+// 2. SİNİR AĞI VE GELENEKSEL MODEL MOTORLARI (14 MODEL)
 // ---------------------------------------------------------
 function actFn(v, name) {
   if (name === "relu") return v > 0 ? v : 0;
@@ -174,15 +182,17 @@ function runLayer(x, layer) {
   if (layer.type === "Conv1D") {
     const { W, b } = layer;
     const K = W.length, Cin = W[0].length, Cout = b.length, T = x.length;
+    const d = layer.dilation_rate || 1;
+    const isCausal = layer.padding === "causal";
     const isSame = layer.padding === "same";
-    const padLeft = isSame ? Math.floor((K - 1) / 2) : 0;
-    const outT = isSame ? T : T - K + 1;
+    const padLeft = isCausal ? (K - 1) * d : isSame ? Math.floor(((K - 1) * d) / 2) : 0;
+    const outT = isCausal || isSame ? T : T - (K - 1) * d;
     const out = new Array(outT);
     for (let t = 0; t < outT; t++) {
       const row = new Float64Array(Cout);
       for (let co = 0; co < Cout; co++) row[co] = b[co];
       for (let k = 0; k < K; k++) {
-        const idx = t + k - padLeft;
+        const idx = t + k * d - padLeft;
         if (idx >= 0 && idx < T) {
           const xRow = x[idx], wk = W[k];
           for (let ci = 0; ci < Cin; ci++) {
@@ -307,20 +317,40 @@ function runLayer(x, layer) {
   throw new Error("Desteklenmeyen katman: " + layer.type);
 }
 
-function runTrunk(input2D, trunk) {
-  let h = input2D;
+function runTrunk(input, trunk) {
+  let h = input;
   for (const layer of trunk) h = runLayer(h, layer);
   return h;
 }
 
-function runRidge(scaled168, ridge) {
-  const { W, b } = ridge;
+function runLinear(vec, model) {
+  const { W, b } = model;
   const out = new Float64Array(b.length);
   for (let o = 0; o < b.length; o++) {
     let s = b[o];
-    for (let i = 0; i < scaled168.length; i++) s += scaled168[i] * W[i][o];
+    for (let i = 0; i < vec.length; i++) s += vec[i] * W[i][o];
     out[o] = s;
   }
+  return out;
+}
+
+function runDLinear(scaled168, dl) {
+  const half = Math.floor((dl.kernel_size || 25) / 2);
+  const T = scaled168.length;
+  const trend = new Float64Array(T);
+  const seasonal = new Float64Array(T);
+  for (let t = 0; t < T; t++) {
+    const s = Math.max(0, t - half);
+    const e = Math.min(T - 1, t + half);
+    let sum = 0;
+    for (let i = s; i <= e; i++) sum += scaled168[i];
+    trend[t] = sum / (e - s + 1);
+    seasonal[t] = scaled168[t] - trend[t];
+  }
+  const outT = runLinear(trend, dl.trend);
+  const outS = runLinear(seasonal, dl.seasonal);
+  const out = new Float64Array(outT.length);
+  for (let i = 0; i < out.length; i++) out[i] = outT[i] + outS[i];
   return out;
 }
 
@@ -343,7 +373,6 @@ function layerNorm2D(mat, gamma, beta, eps = 1e-5) {
 }
 
 function runTransformer(scaled168, tr) {
-  // 1. Patch Conv1D (stride=4, kernel=4 -> 42x32)
   const { W: pcW, b: pcB, strides } = tr.patch_conv;
   const T = Math.floor(scaled168.length / strides);
   const D = pcB.length;
@@ -353,12 +382,11 @@ function runTransformer(scaled168, tr) {
     for (let d = 0; d < D; d++) {
       let s = pcB[d];
       for (let k = 0; k < strides; k++) s += scaled168[t * strides + k] * pcW[k][0][d];
-      row[d] = s + tr.pos_emb[t][d]; // Konumsal kodlama
+      row[d] = s + tr.pos_emb[t][d];
     }
     x[t] = row;
   }
 
-  // 2. Multi-Head Self-Attention (4 head, key_dim=8)
   const { num_heads: H, key_dim: Kd, Wq, bq, Wk, bk, Wv, bv, Wo, bo } = tr.mha;
   const scaleAtt = 1 / Math.sqrt(Kd);
   const headOuts = Array.from({ length: H }, () => new Array(T));
@@ -404,7 +432,6 @@ function runTransformer(scaled168, tr) {
     }
   }
 
-  // Output projection + Residual + LN1
   const res1 = new Array(T);
   for (let t = 0; t < T; t++) {
     const row = new Float64Array(D);
@@ -420,7 +447,6 @@ function runTransformer(scaled168, tr) {
   }
   const x1 = layerNorm2D(res1, tr.ln1.gamma, tr.ln1.beta);
 
-  // 3. FFN (32 -> 64 relu -> 32) + Residual + LN2
   const res2 = new Array(T);
   for (let t = 0; t < T; t++) {
     const h1 = runLayer(x1[t], { type: "Dense", activation: "relu", ...tr.ffn1 });
@@ -431,7 +457,6 @@ function runTransformer(scaled168, tr) {
   }
   const x2 = layerNorm2D(res2, tr.ln2.gamma, tr.ln2.beta);
 
-  // 4. Projection (32 -> 8 relu) + Flatten + Out (336 -> 24)
   const flat = [];
   for (let t = 0; t < T; t++) {
     const p = runLayer(x2[t], { type: "Dense", activation: "relu", ...tr.tr_proj });
@@ -464,31 +489,54 @@ function runHoltWinters(raw168) {
   return out;
 }
 
+function runWMA7(raw168) {
+  const out = [];
+  for (let h = 0; h < 24; h++) {
+    let wSum = 0, vSum = 0;
+    for (let d = 0; d < 7; d++) {
+      const w = d + 1; // Yakın günlere daha yüksek ağırlık (1..7)
+      vSum += w * raw168[d * 24 + h];
+      wSum += w;
+    }
+    out.push(Number((vSum / wSum).toFixed(2)));
+  }
+  return out;
+}
+
 function runSingleModel(modelKey, raw168, bundle) {
   const sc = bundle.scaler;
   const inv = (vec) => Array.from(vec, (v) => Number(((v - sc.min) / sc.scale).toFixed(2)));
 
-  if (modelKey === "seasonal_naive") {
-    return raw168.slice(0, 24).map((v) => Number(v.toFixed(2)));
-  }
-  if (modelKey === "holt_winters") {
-    return runHoltWinters(raw168);
-  }
+  if (modelKey === "seasonal_naive") return raw168.slice(0, 24).map((v) => Number(v.toFixed(2)));
+  if (modelKey === "holt_winters") return runHoltWinters(raw168);
+  if (modelKey === "wma") return runWMA7(raw168);
 
   const scaled168 = raw168.map((v) => v * sc.scale + sc.min);
   const x2D = scaled168.map((v) => Float64Array.from([v]));
 
-  if (modelKey === "ridge") {
-    return inv(runRidge(scaled168, bundle.ridge));
-  }
+  if (modelKey === "ridge") return inv(runLinear(scaled168, bundle.ridge));
+  if (modelKey === "svr") return inv(runLinear(scaled168, bundle.svr));
+  if (modelKey === "mlp") return inv(runTrunk(Float64Array.from(scaled168), bundle.mlp.trunk));
+  if (modelKey === "dlinear") return inv(runDLinear(scaled168, bundle.dlinear));
+  if (modelKey === "cnn_only") return inv(runTrunk(x2D, bundle.cnn_only.trunk));
+  if (modelKey === "tcn") return inv(runTrunk(x2D, bundle.tcn.trunk));
+  if (modelKey === "lstm_only") return inv(runTrunk(x2D, bundle.lstm_only.trunk));
+  if (modelKey === "transformer") return inv(runTransformer(scaled168, bundle.transformer));
+
   if (modelKey === "gru") {
-    // 0 MWh kesintilerini Masking katmanı için -1.0 olarak işaretle
     const xMasked = raw168.map((v, i) => Float64Array.from([v === 0 ? -1.0 : scaled168[i]]));
     return inv(runTrunk(xMasked, bundle.gru.trunk));
   }
-  if (modelKey === "transformer") {
-    return inv(runTransformer(scaled168, bundle.transformer));
+
+  if (modelKey === "bilstm") {
+    const fwd = runLayer(x2D, bundle.bilstm.forward);
+    const bwd = runLayer([...x2D].reverse(), bundle.bilstm.backward);
+    const concat = new Float64Array(fwd.length + bwd.length);
+    concat.set(fwd, 0);
+    concat.set(bwd, fwd.length);
+    return inv(runTrunk(concat, bundle.bilstm.head));
   }
+
   if (modelKey === "cnn_lstm") {
     const point = inv(runTrunk(x2D, bundle.point.trunk));
     const qOut = runTrunk(x2D, bundle.quantile.trunk);
@@ -503,7 +551,7 @@ function runSingleModel(modelKey, raw168, bundle) {
 }
 
 // ---------------------------------------------------------
-// 3. HATA ÖLÇÜTLERİ VE TAHMİN YÖNETİCİSİ
+// 3. HATA ÖLÇÜTLERİ (9 ÖLÇÜT - MBE DAHİL) VE TAHMİN YÖNETİCİSİ
 // ---------------------------------------------------------
 function cleanSeries(rawArr, fallbackMin) {
   const arr = rawArr.map((v) => (Number.isFinite(v) ? v : NaN));
@@ -525,18 +573,20 @@ function cleanSeries(rawArr, fallbackMin) {
 
 function calcMetrics(yTrue, yPred, naiveMae, q10 = null, q90 = null) {
   const n = yTrue.length;
-  let sumAbs = 0, sumSq = 0, sumMape = 0, sumSmape = 0;
+  let sumAbs = 0, sumSq = 0, sumMape = 0, sumSmape = 0, sumBias = 0;
   for (let i = 0; i < n; i++) {
-    const e = yTrue[i] - yPred[i];
-    sumAbs += Math.abs(e);
-    sumSq += e * e;
-    sumMape += Math.abs(e) / Math.max(Math.abs(yTrue[i]), 1e-6);
-    sumSmape += (2 * Math.abs(e)) / Math.max(Math.abs(yTrue[i]) + Math.abs(yPred[i]), 1e-6);
+    const diff = yPred[i] - yTrue[i]; // + fazla tahmin, - eksik tahmin
+    sumBias += diff;
+    sumAbs += Math.abs(diff);
+    sumSq += diff * diff;
+    sumMape += Math.abs(diff) / Math.max(Math.abs(yTrue[i]), 1e-6);
+    sumSmape += (2 * Math.abs(diff)) / Math.max(Math.abs(yTrue[i]) + Math.abs(yPred[i]), 1e-6);
   }
   const mae = sumAbs / n;
   const rmse = Math.sqrt(sumSq / n);
   const mape = (sumMape / n) * 100;
   const smape = (sumSmape / n) * 100;
+  const mbe = sumBias / n;
 
   let r2 = null;
   if (n > 1) {
@@ -563,6 +613,7 @@ function calcMetrics(yTrue, yPred, naiveMae, q10 = null, q90 = null) {
     MAPE: Number(mape.toFixed(2)),
     sMAPE: Number(smape.toFixed(2)),
     R2: r2 !== null ? Number(r2.toFixed(4)) : null,
+    MBE: Number(mbe.toFixed(2)),
     MASE: mase !== null ? Number(mase.toFixed(3)) : null,
     PLE: Number(ple.toFixed(2)),
     PICP: picp !== null ? Number(picp.toFixed(1)) : null,
@@ -584,9 +635,8 @@ function predictAll(rawSeries, sourceText, modeTag, lastDateIso = null) {
   }
 
   const selectedModels = getSelectedModels();
-  if (!selectedModels.length) {
-    throw new Error("Lütfen en az bir tahmin yöntemi seçin.");
-  }
+  if (!selectedModels.length) throw new Error("Lütfen en az bir tahmin yöntemi seçin.");
+
   const selectedMetrics = getSelectedMetrics();
   const horizon = getHorizon();
 
@@ -613,7 +663,6 @@ function predictAll(rawSeries, sourceText, modeTag, lastDateIso = null) {
     }
   }
 
-  // Canlı Geriye Dönük Doğrulama (Backtest) — 192+ saat varsa son 24 saat üzerinde
   let liveMetrics = null;
   if (arr.length >= 192 && selectedMetrics.length > 0) {
     const btIn = arr.slice(-192, -24);
@@ -719,7 +768,6 @@ function drawChart(res) {
     },
   ];
 
-  // 1D-CNN+LSTM seçiliyse %80 güven koridorunu çiz
   if (res.q10 && res.q90) {
     traces.push(
       {
@@ -750,8 +798,8 @@ function drawChart(res) {
       y: [lastHistY, ...res.predictions[key]],
       mode: "lines+markers",
       name: meta.name,
-      line: { color: meta.color, width: 2.2, dash: meta.dash },
-      marker: { size: isMobile ? 3 : 5 },
+      line: { color: meta.color, width: 2.1, dash: meta.dash },
+      marker: { size: isMobile ? 3 : 4.5 },
     });
   }
 
@@ -762,17 +810,17 @@ function drawChart(res) {
       margin: {
         t: 34,
         r: isMobile ? 10 : 20,
-        b: isMobile ? 96 : 82,
+        b: isMobile ? 105 : 88,
         l: isMobile ? 46 : 64,
       },
       hovermode: isMobile ? "closest" : "x unified",
-      dragmode: false, // Zoom ve sürükleme devre dışı
+      dragmode: false,
       legend: {
         orientation: "h",
         x: 0.5,
         xanchor: "center",
-        y: isMobile ? -0.36 : -0.26,
-        font: { size: isMobile ? 10 : 11 },
+        y: isMobile ? -0.38 : -0.28,
+        font: { size: isMobile ? 9.5 : 11 },
       },
       xaxis: {
         type: "category",
@@ -782,13 +830,13 @@ function drawChart(res) {
         tickvals: tickVals,
         ticktext: tickText,
         tickangle: 0,
-        fixedrange: true, // X ekseni zoom kilidi
+        fixedrange: true,
         tickfont: { size: isMobile ? 10 : 11, color: "#1e293b" },
         gridcolor: "#eef2f6",
       },
       yaxis: {
         title: isMobile ? "" : `Tüketim (${res.unit})`,
-        fixedrange: true, // Y ekseni zoom kilidi
+        fixedrange: true,
         tickfont: { size: isMobile ? 10 : 11 },
         gridcolor: "#e2e8f0",
       },
@@ -872,11 +920,10 @@ function renderResult(res, saveToHistory = true) {
 
   drawChart(res);
 
-  // Hata Ölçütleri Tablosu
   const mSec = document.getElementById("metrics-section");
   if (res.liveMetrics && res.selectedMetrics.length > 0) {
     mSec.classList.remove("hidden");
-    document.getElementById("metrics-sub").textContent = `Son 24 saatlik gerçekleşen veri üzerinde ${res.horizon} saatlik canlı doğrulama`;
+    document.getElementById("metrics-sub").textContent = `Son 24 saatlik gerçekleşen veri üzerinde ${res.horizon} saatlik canlı doğrulama (+MBE: fazla, −MBE: eksik tahmin)`;
     document.getElementById("metrics-thead").innerHTML =
       `<tr><th>Yöntem</th>${res.selectedMetrics.map((m) => `<th>${m}</th>`).join("")}</tr>`;
     document.getElementById("metrics-tbody").innerHTML = res.selectedModels
@@ -887,6 +934,7 @@ function renderResult(res, saveToHistory = true) {
             const val = mObj[m];
             if (val === null || val === undefined) return "<td>—</td>";
             if (m === "MAPE" || m === "sMAPE" || m === "PICP") return `<td>%${val}</td>`;
+            if (m === "MBE") return `<td>${val > 0 ? "+" : ""}${val}</td>`;
             return `<td>${val}</td>`;
           })
           .join("");
@@ -897,7 +945,6 @@ function renderResult(res, saveToHistory = true) {
     mSec.classList.add("hidden");
   }
 
-  // Saatlik Tahmin Tablosu
   document.getElementById("table-sub").textContent = `Ufuk: ${res.horizon} Saat`;
   document.getElementById("res-thead").innerHTML =
     `<tr><th>Saat</th>${res.selectedModels.map((k) => `<th>${MODEL_META[k].name}</th>`).join("")}${res.q10 ? "<th>q10</th><th>q90</th>" : ""}</tr>`;

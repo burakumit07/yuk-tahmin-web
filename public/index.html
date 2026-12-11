@@ -99,7 +99,7 @@
       padding: 8px;
       z-index: 40;
       display: none;
-      max-height: 270px;
+      max-height: 310px;
       overflow-y: auto;
     }
     .dropdown.open .dropdown-menu { display: block; }
@@ -110,7 +110,7 @@
       padding: 7px 8px;
       border-radius: 7px;
       cursor: pointer;
-      font-size: 0.84rem;
+      font-size: 0.83rem;
       font-weight: 500;
       color: var(--text);
       margin-bottom: 2px;
@@ -293,7 +293,7 @@
     .kpi .k-label { font-size: 0.76rem; color: var(--muted); font-weight: 600; }
     .kpi .k-val { font-size: 1.12rem; font-weight: 700; margin-top: 2px; color: var(--text); }
     .kpi .k-sub { font-size: 0.75rem; color: #475569; }
-    #chart { width: 100%; height: 440px; }
+    #chart { width: 100%; height: 450px; }
     .result-header {
       display: flex;
       flex-wrap: wrap;
@@ -314,7 +314,7 @@
       gap: 6px;
     }
     .section-sub { font-size: 0.76rem; font-weight: 500; color: var(--muted); }
-    .table-wrap { overflow-x: auto; margin-top: 8px; max-height: 340px; border: 1px solid var(--border); border-radius: 10px; }
+    .table-wrap { overflow-x: auto; margin-top: 8px; max-height: 360px; border: 1px solid var(--border); border-radius: 10px; }
     table { width: 100%; border-collapse: collapse; font-size: 0.83rem; }
     th, td { padding: 8px 10px; border-bottom: 1px solid var(--border); text-align: right; white-space: nowrap; }
     th:first-child, td:first-child { text-align: left; }
@@ -333,7 +333,7 @@
       .tab-btn { font-size: 0.78rem; padding: 10px 4px; }
       .kpi-grid { grid-template-columns: repeat(2, 1fr); }
       .kpi .k-val { font-size: 0.98rem; }
-      #chart { height: 400px; }
+      #chart { height: 420px; }
     }
   </style>
 </head>
@@ -351,33 +351,41 @@
     </header>
 
     <div class="card">
-      <!-- ÇOKLU MODEL, HATA ÖLÇÜTÜ VE UFUK SEÇİMİ -->
+      <!-- ÇOKLU MODEL (14), HATA ÖLÇÜTÜ (9) VE UFUK SEÇİMİ -->
       <div class="config-grid">
         <div>
-          <label>Tahmin Yöntemleri (Çoklu Seçim)</label>
+          <label>Tahmin Yöntemleri (14 Model · Çoklu Seçim)</label>
           <div class="dropdown" id="dd-models">
             <button type="button" class="dropdown-toggle" id="dd-models-btn">
-              <span class="dd-text">1D-CNN + LSTM, Ridge (AR-168)</span>
+              <span class="dd-text">1D-CNN + LSTM, Doğrusal SVR</span>
               <span>▾</span>
             </button>
             <div class="dropdown-menu">
-              <div class="dd-cat">Derin Öğrenme</div>
+              <div class="dd-cat">Derin Öğrenme (9 Yöntem)</div>
               <label class="dd-item"><input type="checkbox" value="cnn_lstm" checked /> 1D-CNN + LSTM (%80 Bant)</label>
-              <label class="dd-item"><input type="checkbox" value="gru" /> Masking + GRU</label>
+              <label class="dd-item"><input type="checkbox" value="tcn" /> TCN (Temporal Convolutional Network)</label>
+              <label class="dd-item"><input type="checkbox" value="dlinear" /> DLinear (Ayrıştırmalı Derin Doğrusal)</label>
+              <label class="dd-item"><input type="checkbox" value="mlp" /> MLP (Çok Katmanlı Algılayıcı)</label>
+              <label class="dd-item"><input type="checkbox" value="cnn_only" /> Tekil 1D-CNN (Ablasyon)</label>
               <label class="dd-item"><input type="checkbox" value="transformer" /> Hafif Transformer (Self-Attention)</label>
-              <div class="dd-cat">Geleneksel / Doğrusal (YSA Dışı)</div>
-              <label class="dd-item"><input type="checkbox" value="ridge" checked /> Ridge Doğrusal Regresyon (AR-168)</label>
+              <label class="dd-item"><input type="checkbox" value="gru" /> Masking + GRU</label>
+              <label class="dd-item"><input type="checkbox" value="lstm_only" /> Tekil LSTM (Ablasyon)</label>
+              <label class="dd-item"><input type="checkbox" value="bilstm" /> Bi-LSTM (Çift Yönlü LSTM)</label>
+              <div class="dd-cat">Geleneksel / Doğrusal — YSA Dışı (5 Yöntem)</div>
+              <label class="dd-item"><input type="checkbox" value="svr" checked /> Doğrusal SVR (Linear SVR)</label>
+              <label class="dd-item"><input type="checkbox" value="ridge" /> Ridge Doğrusal Regresyon (AR-168)</label>
               <label class="dd-item"><input type="checkbox" value="holt_winters" /> Holt-Winters (Üçlü Üssel Düzeltme)</label>
+              <label class="dd-item"><input type="checkbox" value="wma" /> Ağırlıklı Mevsimsel Ortalama (WMA-7g)</label>
               <label class="dd-item"><input type="checkbox" value="seasonal_naive" /> Mevsimsel Naif (t−168 Referans)</label>
             </div>
           </div>
         </div>
 
         <div>
-          <label>Hata Ölçütleri (Çoklu Seçim)</label>
+          <label>Hata Ölçütleri (9 Ölçüt · Çoklu Seçim)</label>
           <div class="dropdown" id="dd-metrics">
             <button type="button" class="dropdown-toggle" id="dd-metrics-btn">
-              <span class="dd-text">MAE, RMSE, MAPE, R², PLE</span>
+              <span class="dd-text">5 adet seçildi</span>
               <span>▾</span>
             </button>
             <div class="dropdown-menu">
@@ -388,8 +396,9 @@
               <label class="dd-item"><input type="checkbox" value="sMAPE" /> sMAPE (Simetrik % Hata)</label>
               <label class="dd-item"><input type="checkbox" value="R2" checked /> R² (Determinasyon Katsayısı)</label>
               <div class="dd-cat">Özgün / Şebeke Ölçütleri</div>
+              <label class="dd-item"><input type="checkbox" value="MBE" checked /> MBE (Ortalama Yanlılık Hatası, MWh)</label>
               <label class="dd-item"><input type="checkbox" value="MASE" /> MASE (Naif Ölçekli Hata)</label>
-              <label class="dd-item"><input type="checkbox" value="PLE" checked /> PLE (Puant Yük Hatası, MWh)</label>
+              <label class="dd-item"><input type="checkbox" value="PLE" /> PLE (Puant Yük Hatası, MWh)</label>
               <label class="dd-item"><input type="checkbox" value="PICP" /> PICP (%80 Koridor Kapsama)</label>
             </div>
           </div>
