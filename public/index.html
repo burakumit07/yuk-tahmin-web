@@ -6,6 +6,7 @@
   <title>Kısa Dönem Saatlik Yük Tahmini | Çoklu Model Kıyaslama</title>
   <script src="https://cdn.plot.ly/plotly-2.35.2.min.js"></script>
   <script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
   <style>
     :root {
       --bg: #f1f5f9;
@@ -19,6 +20,9 @@
       --warn-border: #f59e0b;
       --err-bg: #fef2f2;
       --err-border: #ef4444;
+      --overfit-bg: #fff1f2;
+      --overfit-border: #be123c;
+      --overfit-text: #881337;
     }
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body {
@@ -28,7 +32,7 @@
       line-height: 1.5;
       padding: 16px;
     }
-    .container { max-width: 1040px; margin: 0 auto; }
+    .container { max-width: 1060px; margin: 0 auto; }
     header {
       background: linear-gradient(135deg, #0f172a 0%, #1e3a8a 100%);
       color: #fff;
@@ -56,10 +60,10 @@
       box-shadow: 0 2px 8px rgba(15, 23, 42, 0.04);
     }
 
-    /* 4'lü Seçim Çubuğu */
+    /* 4'lü Çoklu Seçim Çubuğu */
     .config-grid {
       display: grid;
-      grid-template-columns: 1.35fr 1.15fr 0.95fr 0.75fr;
+      grid-template-columns: 1.25fr 1.1fr 0.95fr 0.85fr;
       gap: 10px;
       margin-bottom: 16px;
       padding-bottom: 16px;
@@ -98,15 +102,16 @@
       border-radius: 10px;
       box-shadow: 0 10px 25px rgba(15, 23, 42, 0.14);
       padding: 8px;
-      z-index: 40;
+      z-index: 50;
       display: none;
-      max-height: 320px;
+      max-height: 330px;
       overflow-y: auto;
     }
+    .dropdown-menu.align-right { left: auto; right: 0; }
     .dropdown.open .dropdown-menu { display: block; }
     .dd-actions {
       display: flex;
-      gap: 6px;
+      gap: 5px;
       padding: 2px 2px 6px;
       border-bottom: 1px solid var(--border);
       margin-bottom: 4px;
@@ -114,7 +119,7 @@
     .dd-actions button {
       flex: 1;
       padding: 5px 6px;
-      font-size: 0.74rem;
+      font-size: 0.73rem;
     }
     .dd-item {
       display: flex;
@@ -226,18 +231,77 @@
       margin-top: 0;
     }
     .btn-secondary:hover { background: #e2e8f0; }
+    .btn-accent {
+      background: #eff6ff;
+      color: #1d4ed8;
+      border: 1px solid #93c5fd;
+      width: auto;
+      padding: 5px 8px;
+      font-size: 0.73rem;
+      margin-top: 0;
+    }
+    .btn-accent:hover { background: #dbeafe; }
     .export-group { display: flex; flex-wrap: wrap; gap: 6px; }
     .note { font-size: 0.8rem; color: var(--muted); margin-top: 10px; }
+
     .alert {
       padding: 12px 14px;
       border-radius: 10px;
       font-size: 0.85rem;
-      margin-bottom: 14px;
+      margin-bottom: 12px;
       display: none;
       line-height: 1.55;
     }
     .alert.error { display: block; background: var(--err-bg); border: 1px solid var(--err-border); color: #991b1b; }
     .alert.warn { display: block; background: var(--warn-bg); border: 1px solid var(--warn-border); color: #92400e; }
+    .alert.overfit {
+      display: block;
+      background: var(--overfit-bg);
+      border: 1.5px solid var(--overfit-border);
+      border-left: 5px solid var(--overfit-border);
+      color: var(--overfit-text);
+      font-weight: 500;
+    }
+
+    /* Sonuç Görünüm Geçiş Çubuğu (Girdi & Ufuk) */
+    .view-switcher {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 12px;
+      background: #f8fafc;
+      border: 1px solid #cbd5e1;
+      border-radius: 11px;
+      padding: 10px 14px;
+      margin-bottom: 14px;
+    }
+    .view-switcher .vs-group {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .view-switcher label {
+      margin: 0;
+      font-size: 0.8rem;
+      color: #334155;
+      white-space: nowrap;
+    }
+    .view-switcher select {
+      width: auto;
+      min-width: 145px;
+      padding: 6px 10px;
+      font-size: 0.83rem;
+      font-weight: 600;
+    }
+    .vs-badge {
+      margin-left: auto;
+      font-size: 0.76rem;
+      font-weight: 600;
+      color: #1e40af;
+      background: #dbeafe;
+      padding: 4px 10px;
+      border-radius: 999px;
+    }
 
     /* Son 3 Tahmin Geçmişi */
     .history-header {
@@ -305,6 +369,7 @@
     .kpi .k-label { font-size: 0.76rem; color: var(--muted); font-weight: 600; }
     .kpi .k-val { font-size: 1.12rem; font-weight: 700; margin-top: 2px; color: var(--text); }
     .kpi .k-sub { font-size: 0.75rem; color: #475569; }
+
     .chart-toolbar {
       display: flex;
       align-items: center;
@@ -326,24 +391,209 @@
       font-size: 0.94rem;
       font-weight: 700;
       color: var(--text);
-      margin: 18px 0 8px;
+      margin: 20px 0 8px;
       display: flex;
       justify-content: space-between;
       align-items: center;
       flex-wrap: wrap;
-      gap: 6px;
+      gap: 8px;
     }
     .section-sub { font-size: 0.76rem; font-weight: 500; color: var(--muted); }
-    .table-wrap { overflow-x: auto; margin-top: 8px; max-height: 360px; border: 1px solid var(--border); border-radius: 10px; }
-    table { width: 100%; border-collapse: collapse; font-size: 0.83rem; }
-    th, td { padding: 8px 10px; border-bottom: 1px solid var(--border); text-align: right; white-space: nowrap; }
-    th:first-child, td:first-child { text-align: left; }
-    th { background: #f8fafc; position: sticky; top: 0; font-weight: 600; }
+
+    /* Sıralama & Bilgi İkonu */
+    .sort-controls {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .sort-controls label {
+      margin: 0;
+      font-size: 0.78rem;
+      color: #475569;
+    }
+    .sort-controls select {
+      width: auto;
+      padding: 6px 10px;
+      font-size: 0.8rem;
+      border-radius: 8px;
+    }
+    .info-icon-btn {
+      width: 26px;
+      height: 26px;
+      border-radius: 999px;
+      border: 1.5px solid #2563eb;
+      background: #eff6ff;
+      color: #1d4ed8;
+      font-size: 0.85rem;
+      font-weight: 700;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      line-height: 1;
+      transition: all 0.15s ease;
+    }
+    .info-icon-btn:hover { background: #1d4ed8; color: #fff; }
+    .rank-badge {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 20px;
+      height: 20px;
+      padding: 0 5px;
+      border-radius: 999px;
+      font-size: 0.7rem;
+      font-weight: 700;
+      margin-right: 6px;
+      background: #dbeafe;
+      color: #1e40af;
+    }
+
+    /* Tablolar ve Sabit İlk Sütun */
+    .table-wrap {
+      overflow-x: auto;
+      margin-top: 8px;
+      max-height: 380px;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+    }
+    table { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 0.83rem; }
+    th, td {
+      padding: 8px 10px;
+      border-bottom: 1px solid var(--border);
+      text-align: right;
+      white-space: nowrap;
+      background: #fff;
+    }
+    th {
+      background: #f8fafc;
+      position: sticky;
+      top: 0;
+      z-index: 2;
+      font-weight: 600;
+    }
+    th:first-child, td:first-child {
+      text-align: left;
+      position: sticky;
+      left: 0;
+      z-index: 3;
+      border-right: 1px solid var(--border);
+    }
+    th:first-child {
+      z-index: 4;
+      background: #f8fafc;
+    }
+
+    /* Çapraz Kıyaslama Matrisi Hücreleri */
+    .matrix-cell {
+      cursor: pointer;
+      text-align: left !important;
+      transition: background 0.15s ease;
+    }
+    .matrix-cell:hover { background: #eff6ff; }
+    .matrix-cell.active-cell {
+      background: #dbeafe;
+      box-shadow: inset 0 0 0 1.5px #2563eb;
+    }
+    .mc-name { font-weight: 700; color: var(--text); font-size: 0.81rem; }
+    .mc-sub { font-size: 0.72rem; color: #475569; margin-top: 2px; }
+
+    /* Modal Pencere */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(15, 23, 42, 0.55);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+      z-index: 999;
+      backdrop-filter: blur(2px);
+    }
+    .modal-box {
+      background: #fff;
+      border-radius: 14px;
+      width: 100%;
+      max-width: 500px;
+      max-height: 88vh;
+      overflow-y: auto;
+      box-shadow: 0 20px 50px rgba(15, 23, 42, 0.28);
+      border: 1px solid var(--border);
+      padding: 20px 22px;
+      animation: modalIn 0.16s ease-out;
+    }
+    @keyframes modalIn {
+      from { opacity: 0; transform: translateY(8px) scale(0.98); }
+      to { opacity: 1; transform: translateY(0) scale(1); }
+    }
+    .modal-header {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 12px;
+    }
+    .modal-title-wrap {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .modal-title-wrap h3 { font-size: 1.02rem; color: var(--text); }
+    .modal-close-x {
+      background: transparent;
+      border: none;
+      font-size: 1.3rem;
+      line-height: 1;
+      color: var(--muted);
+      cursor: pointer;
+      padding: 2px 6px;
+      border-radius: 6px;
+    }
+    .modal-close-x:hover { background: #f1f5f9; color: var(--text); }
+    .modal-body {
+      font-size: 0.87rem;
+      color: #334155;
+      line-height: 1.6;
+      margin-bottom: 16px;
+    }
+    .modal-body .formula-box {
+      background: #f8fafc;
+      border: 1px solid #cbd5e1;
+      border-radius: 9px;
+      padding: 10px 12px;
+      margin: 10px 0;
+      font-family: "Cambria Math", "Segoe UI", serif;
+      font-size: 0.9rem;
+      text-align: center;
+      color: #0f172a;
+    }
+    .modal-body ul { padding-left: 18px; margin-top: 6px; }
+    .modal-body li { margin-bottom: 5px; }
+    .modal-actions {
+      display: flex;
+      justify-content: flex-end;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .modal-actions .btn {
+      width: auto;
+      margin-top: 0;
+      padding: 9px 15px;
+      font-size: 0.84rem;
+    }
+    .btn-danger {
+      background: #be123c;
+      color: #fff;
+    }
+    .btn-danger:hover { background: #9f1239; }
+
     .hidden { display: none !important; }
     footer { text-align: center; font-size: 0.78rem; color: var(--muted); margin: 18px 0 8px; line-height: 1.6; }
 
-    @media (max-width: 820px) {
+    @media (max-width: 860px) {
       .config-grid { grid-template-columns: repeat(2, 1fr); }
+      .dropdown-menu.align-right { left: 0; right: 0; }
     }
     @media (max-width: 560px) {
       body { padding: 8px; }
@@ -351,9 +601,13 @@
       header h1 { font-size: 1.15rem; }
       .card { padding: 14px 10px; }
       .config-grid, .grid-file { grid-template-columns: 1fr; }
+      .dropdown-menu, .dropdown-menu.align-right { left: 0; right: 0; min-width: 100%; }
       .tab-btn { font-size: 0.78rem; padding: 10px 4px; }
       .kpi-grid { grid-template-columns: repeat(2, 1fr); }
       .kpi .k-val { font-size: 0.98rem; }
+      .view-switcher .vs-group { width: 100%; justify-content: space-between; }
+      .view-switcher select { flex: 1; }
+      .vs-badge { margin-left: 0; }
       #chart { height: 420px; }
     }
   </style>
@@ -372,7 +626,7 @@
     </header>
 
     <div class="card">
-      <!-- 4'LÜ PARAMETRE ÇUBUĞU -->
+      <!-- 4'LÜ ÇOKLU PARAMETRE ÇUBUĞU -->
       <div class="config-grid">
         <div>
           <label>Tahmin Yöntemleri (14 Model)</label>
@@ -384,7 +638,7 @@
             <div class="dropdown-menu">
               <div class="dd-actions">
                 <button type="button" id="btn-models-all" class="btn btn-secondary">Tümünü Seç</button>
-                <button type="button" id="btn-models-clear" class="btn btn-secondary">Seçimleri Temizle</button>
+                <button type="button" id="btn-models-clear" class="btn btn-secondary">Temizle</button>
               </div>
               <div class="dd-cat">Derin Öğrenme (9 Yöntem)</div>
               <label class="dd-item"><input type="checkbox" value="cnn_lstm" checked /> 1D-CNN + LSTM (%80 Bant)</label>
@@ -434,25 +688,45 @@
         </div>
 
         <div>
-          <label for="input-window-select">Girdi Penceresi</label>
-          <select id="input-window-select">
-            <option value="24">Son 24 Saat (1 Gün)</option>
-            <option value="48">Son 48 Saat (2 Gün)</option>
-            <option value="72">Son 72 Saat (3 Gün)</option>
-            <option value="168" selected>Son 168 Saat (1 Hafta)</option>
-            <option value="720">Son 720 Saat (1 Ay)</option>
-          </select>
+          <label>Girdi Penceresi (Çoklu)</label>
+          <div class="dropdown" id="dd-windows">
+            <button type="button" class="dropdown-toggle" id="dd-windows-btn">
+              <span class="dd-text">168 Saat</span>
+              <span>▾</span>
+            </button>
+            <div class="dropdown-menu">
+              <div class="dd-actions">
+                <button type="button" id="btn-windows-all" class="btn btn-secondary">Tümünü Seç</button>
+                <button type="button" id="btn-windows-clear" class="btn btn-secondary">Temizle</button>
+              </div>
+              <label class="dd-item"><input type="checkbox" value="24" /> Son 24 Saat (1 Gün)</label>
+              <label class="dd-item"><input type="checkbox" value="48" /> Son 48 Saat (2 Gün)</label>
+              <label class="dd-item"><input type="checkbox" value="72" /> Son 72 Saat (3 Gün)</label>
+              <label class="dd-item"><input type="checkbox" value="168" checked /> Son 168 Saat (1 Hafta)</label>
+              <label class="dd-item"><input type="checkbox" value="720" /> Son 720 Saat (1 Ay)</label>
+            </div>
+          </div>
         </div>
 
         <div>
-          <label for="horizon-select">Tahmin Ufku</label>
-          <select id="horizon-select">
-            <option value="1">1 Saat</option>
-            <option value="3">3 Saat</option>
-            <option value="6">6 Saat</option>
-            <option value="12">12 Saat</option>
-            <option value="24" selected>24 Saat</option>
-          </select>
+          <label>Tahmin Ufku (Çoklu)</label>
+          <div class="dropdown" id="dd-horizons">
+            <button type="button" class="dropdown-toggle" id="dd-horizons-btn">
+              <span class="dd-text">24 Saat</span>
+              <span>▾</span>
+            </button>
+            <div class="dropdown-menu align-right">
+              <div class="dd-actions">
+                <button type="button" id="btn-horizons-all" class="btn btn-secondary">Tümünü Seç</button>
+                <button type="button" id="btn-horizons-clear" class="btn btn-secondary">Temizle</button>
+              </div>
+              <label class="dd-item"><input type="checkbox" value="1" /> 1 Saat</label>
+              <label class="dd-item"><input type="checkbox" value="3" /> 3 Saat</label>
+              <label class="dd-item"><input type="checkbox" value="6" /> 6 Saat</label>
+              <label class="dd-item"><input type="checkbox" value="12" /> 12 Saat</label>
+              <label class="dd-item"><input type="checkbox" value="24" checked /> 24 Saat</label>
+            </div>
+          </div>
         </div>
       </div>
 
@@ -484,7 +758,7 @@
         </div>
         <button id="btn-epias" class="btn">EPİAŞ'tan Veriyi Çek ve Seçili Yöntemlerle Tahmin Et</button>
         <p class="note">
-          Gizlilik Notu: EPİAŞ giriş bilgileriniz kaydedilmez; yalnızca anlık geçici oturum bileti (TGT) almak için kullanılır. Canlı doğrulama için seçilen girdi penceresine ek olarak 24 saat veri çekilir.
+          Gizlilik Notu: EPİAŞ giriş bilgileriniz kaydedilmez; yalnızca anlık geçici oturum bileti (TGT) almak için kullanılır. Birden fazla girdi penceresi seçildiğinde en büyük pencereye ek olarak 24 saat veri tek seferde çekilir.
         </p>
       </div>
 
@@ -518,7 +792,7 @@
       <!-- SEKME 3: HIZLI DEMO -->
       <div id="tab-demo" class="tab-panel">
         <p style="font-size: 0.9rem; color: #334155; margin-bottom: 12px;">
-          Hazır veri dosyanız veya EPİAŞ hesabınız yoksa, seçtiğiniz girdi penceresi ve yöntemlerle temsili ulusal saatlik tüketim profili üzerinde tek tıkla kıyaslama yapabilirsiniz.
+          Hazır veri dosyanız veya EPİAŞ hesabınız yoksa, seçtiğiniz girdi penceresi, tahmin ufku ve yöntemlerle temsili ulusal saatlik tüketim profili üzerinde tek tıkla kıyaslama yapabilirsiniz.
         </p>
         <button id="btn-demo-epias" class="btn">Çoklu Model Demosunu Çalıştır</button>
       </div>
@@ -547,6 +821,22 @@
         </div>
       </div>
 
+      <!-- ÇOKLU GİRDİ / UFUK GEÇİŞ ÇUBUĞU -->
+      <div id="view-switcher-bar" class="view-switcher hidden">
+        <div class="vs-group">
+          <label for="view-window-select">Görüntülenen Girdi:</label>
+          <select id="view-window-select"></select>
+        </div>
+        <div class="vs-group">
+          <label for="view-horizon-select">Görüntülenen Ufuk:</label>
+          <select id="view-horizon-select"></select>
+        </div>
+        <span id="view-count-badge" class="vs-badge"></span>
+      </div>
+
+      <!-- BELİRGİN AŞIRI ÖĞRENME / GENELLEME ŞERİDİ -->
+      <div id="overfit-banner" class="alert"></div>
+      <!-- DİĞER BİLGİ / VERİ UYARILARI -->
       <div id="warn-box" class="alert"></div>
 
       <div class="kpi-grid">
@@ -575,22 +865,52 @@
       <!-- GRAFİKTE GÖSTER ÇOKLU FİLTRESİ -->
       <div id="chart-filter-bar" class="chart-toolbar hidden">
         <span style="font-size: 0.8rem; font-weight: 600; color: #475569;">Grafikte Göster:</span>
-        <div class="dropdown" id="dd-chart-models" style="min-width: 235px;">
+        <div class="dropdown" id="dd-chart-models" style="min-width: 245px;">
           <button type="button" class="dropdown-toggle" id="dd-chart-models-btn" style="padding: 7px 10px; font-size: 0.82rem;">
             <span class="dd-text">Tümü seçili</span>
             <span>▾</span>
           </button>
-          <div class="dropdown-menu" id="dd-chart-models-menu"></div>
+          <div class="dropdown-menu align-right" id="dd-chart-models-menu"></div>
         </div>
       </div>
 
       <div id="chart"></div>
 
+      <!-- ÇAPRAZ KIYASLAMA MATRİSİ (ÇOKLU GİRDİ/UFUK SEÇİLDİĞİNDE) -->
+      <div id="matrix-section" class="hidden">
+        <div class="section-title">
+          <span>Çapraz Kıyaslama Özeti (En İyi Yöntem — Bileşik Skor)</span>
+          <span id="matrix-sub" class="section-sub">Hücreye tıklayarak ilgili kombinasyona geçebilirsiniz</span>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead id="matrix-thead"></thead>
+            <tbody id="matrix-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+
       <!-- CANLI DOĞRULAMA HATA ÖLÇÜTLERİ TABLOSU -->
       <div id="metrics-section" class="hidden">
         <div class="section-title">
-          <span>Seçili Yöntemlerin Hata Ölçütleri Kıyaslaması</span>
-          <span id="metrics-sub" class="section-sub"></span>
+          <div>
+            <span>Seçili Yöntemlerin Hata Ölçütleri Kıyaslaması</span>
+            <div id="metrics-sub" class="section-sub"></div>
+          </div>
+          <div class="sort-controls">
+            <label for="metrics-sort-select">Sırala:</label>
+            <select id="metrics-sort-select">
+              <option value="composite_asc" selected>Genel Performans — Bileşik Skor (En İyi → En Kötü)</option>
+              <option value="composite_desc">Genel Performans — Bileşik Skor (En Kötü → En İyi)</option>
+              <option value="mape_asc">Yüzdesel Hata (MAPE Artan)</option>
+              <option value="rmse_asc">Büyük Sapma / Açıklayıcılık (RMSE Artan / R² Azalan)</option>
+              <option value="mae_asc">Mutlak / Göreli Hata (MAE / MASE Artan)</option>
+              <option value="mbe_abs">Sapma Dengesi (|MBE| Sıfıra En Yakın)</option>
+              <option value="group">Mimari Gruba Göre (Derin Öğrenme → Geleneksel)</option>
+              <option value="alpha">Model Adına Göre (A → Z)</option>
+            </select>
+            <button type="button" id="btn-composite-info" class="info-icon-btn" title="Bileşik Skor (OWA) hakkında bilgi">i</button>
+          </div>
         </div>
         <div class="table-wrap">
           <table>
@@ -617,6 +937,21 @@
       Veri Kaynağı: EPİAŞ Şeffaflık Platformu ve Kullanıcı Tüketim Verileri · Çoklu Model Kısa Dönem Saatlik Yük Tahmini<br />
       Bu uygulama yalnızca akademik araştırma ve gösterim amaçlıdır; üretilen tahminler ticari veya operasyonel karar tavsiyesi niteliği taşımaz.
     </footer>
+  </div>
+
+  <!-- GENEL MODAL PENCERE (UYARILAR, BİLGİ VE DIŞA AKTARMA SEÇİMİ) -->
+  <div id="app-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-box">
+      <div class="modal-header">
+        <div class="modal-title-wrap">
+          <span id="modal-icon" style="font-size: 1.25rem;"></span>
+          <h3 id="modal-title">Bilgi</h3>
+        </div>
+        <button type="button" id="modal-close-x" class="modal-close-x" aria-label="Kapat">×</button>
+      </div>
+      <div id="modal-body" class="modal-body"></div>
+      <div id="modal-actions" class="modal-actions"></div>
+    </div>
   </div>
 
   <script src="app.js"></script>
