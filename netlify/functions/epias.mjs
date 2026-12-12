@@ -1,57 +1,46 @@
 export default async (req) => {
   if (req.method !== "POST") {
-    return new Response(JSON.stringify({ error: "Sadece POST desteklenir." }), {
-      status: 405,
-      headers: { "Content-Type": "application/json" },
-    });
+    return new Response(JSON.stringify({ error: "Yalnızca POST desteklenir." }), { status: 405 });
   }
 
   try {
-    const { username, password, endDate } = await req.json();
+    const { username, password, endDate, inputHours } = await req.json();
     if (!username || !password) {
-      return new Response(
-        JSON.stringify({ error: "EPİAŞ kullanıcı adı ve şifre zorunludur." }),
-        { status: 400, headers: { "Content-Type": "application/json" } }
-      );
+      return new Response(JSON.stringify({ error: "Kullanıcı adı ve şifre zorunludur." }), { status: 400 });
     }
 
-    // 1. Geçici TGT al
-    const tgtResp = await fetch("https://giris.epias.com.tr/cas/v1/tickets", {
+    const reqInput = [24, 48, 72, 168, 720].includes(Number(inputHours)) ? Number(inputHours) : 168;
+    const neededHours = reqInput + 24;
+    const daysBack = Math.ceil(neededHours / 24) + 2;
+
+    const tgtRes = await fetch("https://giris.epias.com.tr/cas/v1/tickets", {
       method: "POST",
       headers: {
         "Content-Type": "application/x-www-form-urlencoded",
         Accept: "text/plain",
       },
-      body: new URLSearchParams({ username, password }).toString(),
+      body: new URLSearchParams({ username, password }),
     });
 
-    if (!tgtResp.ok) {
+    if (!tgtRes.ok) {
       return new Response(
-        JSON.stringify({ error: "EPİAŞ giriş başarısız. Kullanıcı adı veya şifreyi kontrol edin." }),
-        { status: 401, headers: { "Content-Type": "application/json" } }
+        JSON.stringify({ error: "EPİAŞ girişi başarısız. Kullanıcı adı veya şifrenizi kontrol edin." }),
+        { status: 401 }
       );
     }
 
-    let tgt = (await tgtResp.text()).trim();
-    if (tgt.startsWith("TGT-") === false) {
-      const loc = tgtResp.headers.get("location") || "";
-      const parts = loc.split("/");
-      tgt = parts[parts.length - 1] || tgt;
-    }
+    const tgtLocation = tgtRes.headers.get("location");
+    const tgt = tgtLocation ? tgtLocation.split("/").pop() : (await tgtRes.text()).trim();
 
-    // 2. Canlı doğrulama (192 saat) + güvenlik payı için son 10 günü çek
-    const nowTR = new Date(Date.now() + 3 * 3600 * 1000);
-    const endDay = endDate ? new Date(`${endDate}T23:00:00+03:00`) : nowTR;
-    const startDay = new Date(endDay.getTime() - 10 * 24 * 3600 * 1000);
+    const endObj = endDate ? new Date(`${endDate}T23:00:00+03:00`) : new Date();
+    const startObj = new Date(endObj.getTime() - daysBack * 24 * 3600 * 1000);
 
-    const fmtIso = (d, endOfDay) => {
-      const yyyy = d.getUTCFullYear();
-      const mm = String(d.getUTCMonth() + 1).padStart(2, "0");
-      const dd = String(d.getUTCDate()).padStart(2, "0");
-      return `${yyyy}-${mm}-${dd}T${endOfDay ? "23:00:00" : "00:00:00"}+03:00`;
+    const toIsoTR = (d) => {
+      const tr = new Date(d.getTime() + 3 * 3600 * 1000);
+      return tr.toISOString().slice(0, 19) + "+03:00";
     };
 
-    const dataResp = await fetch(
+    const consRes = await fetch(
       "https://seffaflik.epias.com.tr/electricity-service/v1/consumption/data/realtime-consumption",
       {
         method: "POST",
@@ -61,57 +50,40 @@ export default async (req) => {
           TGT: tgt,
         },
         body: JSON.stringify({
-          startDate: fmtIso(startDay, false),
-          endDate: fmtIso(endDay, true),
+          startDate: toIsoTR(startObj),
+          endDate: toIsoTR(endObj),
         }),
       }
     );
 
-    if (!dataResp.ok) {
+    if (!consRes.ok) {
+      const errTxt = await consRes.text();
       return new Response(
-        JSON.stringify({ error: `EPİAŞ veri servisi hata döndürdü (HTTP ${dataResp.status}).` }),
-        { status: 502, headers: { "Content-Type": "application/json" } }
+        JSON.stringify({ error: `EPİAŞ tüketim verisi alınamadı (${consRes.status}): ${errTxt.slice(0, 140)}` }),
+        { status: 502 }
       );
     }
 
-    const payload = await dataResp.json();
-    const items = Array.isArray(payload) ? payload : payload.items || [];
-    const valid = items
-      .filter((it) => it && it.consumption !== null && it.consumption !== undefined)
-      .sort((a, b) => new Date(a.date) - new Date(b.date));
+    const payload = await consRes.json();
+    const items = payload.items || payload.body?.items || [];
+    items.sort((a, b) => new Date(a.date) - new Date(b.date));
 
-    // EPİAŞ'ta henüz tam toplanmamış son saat (önceki saate göre >%25 ani düşüş) varsa ele
-    while (valid.length > 168) {
-      const lastVal = Number(valid[valid.length - 1].consumption);
-      const prevVal = Number(valid[valid.length - 2].consumption);
-      if (prevVal > 0 && lastVal < prevVal * 0.75) {
-        valid.pop();
-      } else {
-        break;
-      }
-    }
-
-    if (valid.length < 168) {
+    const sliced = items.slice(-neededHours);
+    if (sliced.length < reqInput) {
       return new Response(
-        JSON.stringify({ error: `Yeterli saatlik veri alınamadı (Gelen: ${valid.length} saat).` }),
-        { status: 422, headers: { "Content-Type": "application/json" } }
+        JSON.stringify({ error: `Yetersiz saatlik veri döndü (${sliced.length} saat, gereken: ${reqInput}).` }),
+        { status: 422 }
       );
     }
 
-    // Canlı backtest için mümkünse 192 saat, değilse 168 saat döndür
-    const sliceCount = valid.length >= 192 ? 192 : 168;
-    const selected = valid.slice(-sliceCount);
-    const values = selected.map((it) => Number(it.consumption));
-    const lastDate = selected[selected.length - 1].date;
+    const values = sliced.map((x) => Number(x.consumption ?? x.value ?? NaN));
+    const lastDate = sliced[sliced.length - 1]?.date || null;
 
     return new Response(JSON.stringify({ values, lastDate, count: values.length }), {
       status: 200,
       headers: { "Content-Type": "application/json" },
     });
   } catch (err) {
-    return new Response(JSON.stringify({ error: "Sunucu hatası: " + err.message }), {
-      status: 500,
-      headers: { "Content-Type": "application/json" },
-    });
+    return new Response(JSON.stringify({ error: "Sunucu hatası: " + err.message }), { status: 500 });
   }
 };
