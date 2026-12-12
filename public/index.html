@@ -28,7 +28,7 @@
       line-height: 1.5;
       padding: 16px;
     }
-    .container { max-width: 1020px; margin: 0 auto; }
+    .container { max-width: 1040px; margin: 0 auto; }
     header {
       background: linear-gradient(135deg, #0f172a 0%, #1e3a8a 100%);
       color: #fff;
@@ -56,11 +56,11 @@
       box-shadow: 0 2px 8px rgba(15, 23, 42, 0.04);
     }
 
-    /* Çoklu Seçim ve Ufuk Çubuğu */
+    /* 4'lü Seçim Çubuğu */
     .config-grid {
       display: grid;
-      grid-template-columns: 1.3fr 1.2fr 0.8fr;
-      gap: 12px;
+      grid-template-columns: 1.35fr 1.15fr 0.95fr 0.75fr;
+      gap: 10px;
       margin-bottom: 16px;
       padding-bottom: 16px;
       border-bottom: 1px solid var(--border);
@@ -68,18 +68,18 @@
     .dropdown { position: relative; }
     .dropdown-toggle {
       width: 100%;
-      padding: 10px 12px;
+      padding: 10px 11px;
       border: 1px solid #cbd5e1;
       border-radius: 9px;
       background: #fff;
       color: var(--text);
-      font-size: 0.88rem;
+      font-size: 0.85rem;
       text-align: left;
       cursor: pointer;
       display: flex;
       justify-content: space-between;
       align-items: center;
-      gap: 8px;
+      gap: 6px;
     }
     .dropdown-toggle:hover { border-color: var(--primary); }
     .dropdown-toggle span.dd-text {
@@ -92,39 +92,52 @@
       top: calc(100% + 4px);
       left: 0;
       right: 0;
+      min-width: 245px;
       background: #fff;
       border: 1px solid #cbd5e1;
       border-radius: 10px;
-      box-shadow: 0 10px 25px rgba(15, 23, 42, 0.12);
+      box-shadow: 0 10px 25px rgba(15, 23, 42, 0.14);
       padding: 8px;
       z-index: 40;
       display: none;
-      max-height: 310px;
+      max-height: 320px;
       overflow-y: auto;
     }
     .dropdown.open .dropdown-menu { display: block; }
+    .dd-actions {
+      display: flex;
+      gap: 6px;
+      padding: 2px 2px 6px;
+      border-bottom: 1px solid var(--border);
+      margin-bottom: 4px;
+    }
+    .dd-actions button {
+      flex: 1;
+      padding: 5px 6px;
+      font-size: 0.74rem;
+    }
     .dd-item {
       display: flex;
       align-items: center;
       gap: 8px;
-      padding: 7px 8px;
+      padding: 6px 8px;
       border-radius: 7px;
       cursor: pointer;
-      font-size: 0.83rem;
+      font-size: 0.82rem;
       font-weight: 500;
       color: var(--text);
       margin-bottom: 2px;
     }
     .dd-item:hover { background: #f1f5f9; }
     .dd-item input[type="checkbox"] {
-      width: 16px;
-      height: 16px;
+      width: 15px;
+      height: 15px;
       accent-color: var(--primary);
       cursor: pointer;
       flex-shrink: 0;
     }
     .dd-cat {
-      font-size: 0.7rem;
+      font-size: 0.69rem;
       text-transform: uppercase;
       letter-spacing: 0.04em;
       color: var(--muted);
@@ -162,19 +175,25 @@
       gap: 12px;
       margin-bottom: 12px;
     }
+    .grid-file {
+      display: grid;
+      grid-template-columns: 1.6fr 0.7fr;
+      gap: 12px;
+      margin-bottom: 12px;
+    }
     label {
       display: block;
-      font-size: 0.82rem;
+      font-size: 0.81rem;
       font-weight: 600;
       color: #334155;
       margin-bottom: 5px;
     }
     input, select {
       width: 100%;
-      padding: 10px 12px;
+      padding: 10px 11px;
       border: 1px solid #cbd5e1;
       border-radius: 9px;
-      font-size: 0.92rem;
+      font-size: 0.88rem;
       background: #fff;
       color: var(--text);
     }
@@ -189,7 +208,7 @@
       border: none;
       padding: 11px 18px;
       border-radius: 10px;
-      font-size: 0.94rem;
+      font-size: 0.93rem;
       font-weight: 600;
       cursor: pointer;
       width: 100%;
@@ -207,22 +226,15 @@
       margin-top: 0;
     }
     .btn-secondary:hover { background: #e2e8f0; }
-    .export-group {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 6px;
-    }
-    .note {
-      font-size: 0.8rem;
-      color: var(--muted);
-      margin-top: 10px;
-    }
+    .export-group { display: flex; flex-wrap: wrap; gap: 6px; }
+    .note { font-size: 0.8rem; color: var(--muted); margin-top: 10px; }
     .alert {
       padding: 12px 14px;
       border-radius: 10px;
-      font-size: 0.86rem;
+      font-size: 0.85rem;
       margin-bottom: 14px;
       display: none;
+      line-height: 1.55;
     }
     .alert.error { display: block; background: var(--err-bg); border: 1px solid var(--err-border); color: #991b1b; }
     .alert.warn { display: block; background: var(--warn-bg); border: 1px solid var(--warn-border); color: #92400e; }
@@ -293,6 +305,14 @@
     .kpi .k-label { font-size: 0.76rem; color: var(--muted); font-weight: 600; }
     .kpi .k-val { font-size: 1.12rem; font-weight: 700; margin-top: 2px; color: var(--text); }
     .kpi .k-sub { font-size: 0.75rem; color: #475569; }
+    .chart-toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 8px;
+      margin-bottom: 8px;
+      flex-wrap: wrap;
+    }
     #chart { width: 100%; height: 450px; }
     .result-header {
       display: flex;
@@ -319,17 +339,18 @@
     th, td { padding: 8px 10px; border-bottom: 1px solid var(--border); text-align: right; white-space: nowrap; }
     th:first-child, td:first-child { text-align: left; }
     th { background: #f8fafc; position: sticky; top: 0; font-weight: 600; }
-    .hidden { display: none; }
+    .hidden { display: none !important; }
     footer { text-align: center; font-size: 0.78rem; color: var(--muted); margin: 18px 0 8px; line-height: 1.6; }
 
-    @media (max-width: 720px) {
-      .config-grid { grid-template-columns: 1fr; }
+    @media (max-width: 820px) {
+      .config-grid { grid-template-columns: repeat(2, 1fr); }
     }
     @media (max-width: 560px) {
       body { padding: 8px; }
       header { padding: 16px; }
       header h1 { font-size: 1.15rem; }
       .card { padding: 14px 10px; }
+      .config-grid, .grid-file { grid-template-columns: 1fr; }
       .tab-btn { font-size: 0.78rem; padding: 10px 4px; }
       .kpi-grid { grid-template-columns: repeat(2, 1fr); }
       .kpi .k-val { font-size: 0.98rem; }
@@ -341,54 +362,62 @@
   <div class="container">
     <header>
       <h1>Elektrik Sistemlerinde Kısa Dönem Saatlik Yük Tahmini</h1>
-      <p>Derin Öğrenme, Doğrusal ve Klasik İstatistiksel Yöntemlerle Çoklu Yük Tahmini ve Hata Kıyaslama Platformu</p>
+      <p>Çoklu Girdi Penceresi (24s–720s) ve 14 Yöntemle Saatlik Elektrik Yük Tahmini ve Hata Kıyaslama Platformu</p>
       <div class="badge-row">
-        <span class="badge">Girdi: Son 168–192 Saat</span>
+        <span class="badge">Girdi: 24 / 48 / 72 / 168 / 720 Saat</span>
         <span class="badge">Ufuk: 1 / 3 / 6 / 12 / 24 Saat</span>
-        <span class="badge">EPİAŞ Ulusal Şebeke (MWh)</span>
+        <span class="badge">EPİAŞ ve Harici Tüketim Verisi</span>
         <span id="model-status" class="badge">Modeller yükleniyor...</span>
       </div>
     </header>
 
     <div class="card">
-      <!-- ÇOKLU MODEL (14), HATA ÖLÇÜTÜ (9) VE UFUK SEÇİMİ -->
+      <!-- 4'LÜ PARAMETRE ÇUBUĞU -->
       <div class="config-grid">
         <div>
-          <label>Tahmin Yöntemleri (14 Model · Çoklu Seçim)</label>
+          <label>Tahmin Yöntemleri (14 Model)</label>
           <div class="dropdown" id="dd-models">
             <button type="button" class="dropdown-toggle" id="dd-models-btn">
-              <span class="dd-text">1D-CNN + LSTM, Doğrusal SVR</span>
+              <span class="dd-text">14 adet seçildi</span>
               <span>▾</span>
             </button>
             <div class="dropdown-menu">
+              <div class="dd-actions">
+                <button type="button" id="btn-models-all" class="btn btn-secondary">Tümünü Seç</button>
+                <button type="button" id="btn-models-clear" class="btn btn-secondary">Seçimleri Temizle</button>
+              </div>
               <div class="dd-cat">Derin Öğrenme (9 Yöntem)</div>
               <label class="dd-item"><input type="checkbox" value="cnn_lstm" checked /> 1D-CNN + LSTM (%80 Bant)</label>
-              <label class="dd-item"><input type="checkbox" value="tcn" /> TCN (Temporal Convolutional Network)</label>
-              <label class="dd-item"><input type="checkbox" value="dlinear" /> DLinear (Ayrıştırmalı Derin Doğrusal)</label>
-              <label class="dd-item"><input type="checkbox" value="mlp" /> MLP (Çok Katmanlı Algılayıcı)</label>
-              <label class="dd-item"><input type="checkbox" value="cnn_only" /> Tekil 1D-CNN (Ablasyon)</label>
-              <label class="dd-item"><input type="checkbox" value="transformer" /> Hafif Transformer (Self-Attention)</label>
-              <label class="dd-item"><input type="checkbox" value="gru" /> Masking + GRU</label>
-              <label class="dd-item"><input type="checkbox" value="lstm_only" /> Tekil LSTM (Ablasyon)</label>
-              <label class="dd-item"><input type="checkbox" value="bilstm" /> Bi-LSTM (Çift Yönlü LSTM)</label>
+              <label class="dd-item"><input type="checkbox" value="tcn" checked /> TCN (Temporal Convolutional Network)</label>
+              <label class="dd-item"><input type="checkbox" value="dlinear" checked /> DLinear (Ayrıştırmalı Derin Doğrusal)</label>
+              <label class="dd-item"><input type="checkbox" value="mlp" checked /> MLP (Çok Katmanlı Algılayıcı)</label>
+              <label class="dd-item"><input type="checkbox" value="cnn_only" checked /> Tekil 1D-CNN (Ablasyon)</label>
+              <label class="dd-item"><input type="checkbox" value="transformer" checked /> Hafif Transformer (Self-Attention)</label>
+              <label class="dd-item"><input type="checkbox" value="gru" checked /> Masking + GRU</label>
+              <label class="dd-item"><input type="checkbox" value="lstm_only" checked /> Tekil LSTM (Ablasyon)</label>
+              <label class="dd-item"><input type="checkbox" value="bilstm" checked /> Bi-LSTM (Çift Yönlü LSTM)</label>
               <div class="dd-cat">Geleneksel / Doğrusal — YSA Dışı (5 Yöntem)</div>
               <label class="dd-item"><input type="checkbox" value="svr" checked /> Doğrusal SVR (Linear SVR)</label>
-              <label class="dd-item"><input type="checkbox" value="ridge" /> Ridge Doğrusal Regresyon (AR-168)</label>
-              <label class="dd-item"><input type="checkbox" value="holt_winters" /> Holt-Winters (Üçlü Üssel Düzeltme)</label>
-              <label class="dd-item"><input type="checkbox" value="wma" /> Ağırlıklı Mevsimsel Ortalama (WMA-7g)</label>
-              <label class="dd-item"><input type="checkbox" value="seasonal_naive" /> Mevsimsel Naif (t−168 Referans)</label>
+              <label class="dd-item"><input type="checkbox" value="ridge" checked /> Ridge Doğrusal Regresyon</label>
+              <label class="dd-item"><input type="checkbox" value="holt_winters" checked /> Holt-Winters (Üçlü Üssel Düzeltme)</label>
+              <label class="dd-item"><input type="checkbox" value="wma" checked /> Ağırlıklı Mevsimsel Ortalama (WMA)</label>
+              <label class="dd-item"><input type="checkbox" value="seasonal_naive" checked /> Mevsimsel Naif (Referans)</label>
             </div>
           </div>
         </div>
 
         <div>
-          <label>Hata Ölçütleri (9 Ölçüt · Çoklu Seçim)</label>
+          <label>Hata Ölçütleri (9 Ölçüt)</label>
           <div class="dropdown" id="dd-metrics">
             <button type="button" class="dropdown-toggle" id="dd-metrics-btn">
               <span class="dd-text">5 adet seçildi</span>
               <span>▾</span>
             </button>
             <div class="dropdown-menu">
+              <div class="dd-actions">
+                <button type="button" id="btn-metrics-all" class="btn btn-secondary">Tümünü Seç</button>
+                <button type="button" id="btn-metrics-clear" class="btn btn-secondary">Temizle</button>
+              </div>
               <div class="dd-cat">Standart Ölçütler</div>
               <label class="dd-item"><input type="checkbox" value="MAE" checked /> MAE (Ortalama Mutlak Hata)</label>
               <label class="dd-item"><input type="checkbox" value="RMSE" checked /> RMSE (Kök Ortalama Kare Hata)</label>
@@ -396,12 +425,23 @@
               <label class="dd-item"><input type="checkbox" value="sMAPE" /> sMAPE (Simetrik % Hata)</label>
               <label class="dd-item"><input type="checkbox" value="R2" checked /> R² (Determinasyon Katsayısı)</label>
               <div class="dd-cat">Özgün / Şebeke Ölçütleri</div>
-              <label class="dd-item"><input type="checkbox" value="MBE" checked /> MBE (Ortalama Yanlılık Hatası, MWh)</label>
+              <label class="dd-item"><input type="checkbox" value="MBE" checked /> MBE (Ortalama Yanlılık Hatası)</label>
               <label class="dd-item"><input type="checkbox" value="MASE" /> MASE (Naif Ölçekli Hata)</label>
-              <label class="dd-item"><input type="checkbox" value="PLE" /> PLE (Puant Yük Hatası, MWh)</label>
+              <label class="dd-item"><input type="checkbox" value="PLE" /> PLE (Puant Yük Hatası)</label>
               <label class="dd-item"><input type="checkbox" value="PICP" /> PICP (%80 Koridor Kapsama)</label>
             </div>
           </div>
+        </div>
+
+        <div>
+          <label for="input-window-select">Girdi Penceresi</label>
+          <select id="input-window-select">
+            <option value="24">Son 24 Saat (1 Gün)</option>
+            <option value="48">Son 48 Saat (2 Gün)</option>
+            <option value="72">Son 72 Saat (3 Gün)</option>
+            <option value="168" selected>Son 168 Saat (1 Hafta)</option>
+            <option value="720">Son 720 Saat (1 Ay)</option>
+          </select>
         </div>
 
         <div>
@@ -444,31 +484,43 @@
         </div>
         <button id="btn-epias" class="btn">EPİAŞ'tan Veriyi Çek ve Seçili Yöntemlerle Tahmin Et</button>
         <p class="note">
-          Gizlilik Notu: EPİAŞ giriş bilgileriniz kaydedilmez; yalnızca anlık geçici oturum bileti (TGT) almak için kullanılır. Canlı doğrulama için son 192 saat çekilir.
+          Gizlilik Notu: EPİAŞ giriş bilgileriniz kaydedilmez; yalnızca anlık geçici oturum bileti (TGT) almak için kullanılır. Canlı doğrulama için seçilen girdi penceresine ek olarak 24 saat veri çekilir.
         </p>
       </div>
 
       <!-- SEKME 2: CSV / EXCEL YÜKLE -->
       <div id="tab-csv" class="tab-panel">
-        <div style="margin-bottom: 12px;">
-          <label for="csv-file">EPİAŞ Tüketim Veri Dosyası (.csv, .xlsx, .xls — En az 168 saat, canlı doğrulama için 192+ saat)</label>
-          <input id="csv-file" type="file" accept=".csv,.xlsx,.xls,.txt" />
+        <div class="grid-file">
+          <div>
+            <label for="csv-file">Saatlik Tüketim Dosyası (.csv, .xlsx, .xls — EPİAŞ veya Herhangi Bir Tesis/Bölge)</label>
+            <input id="csv-file" type="file" accept=".csv,.xlsx,.xls,.txt" />
+          </div>
+          <div>
+            <label for="csv-unit">Veri Birimi</label>
+            <select id="csv-unit">
+              <option value="MWh" selected>MWh</option>
+              <option value="kWh">kWh</option>
+              <option value="MW">MW</option>
+              <option value="kW">kW</option>
+              <option value="Birim">Birim</option>
+            </select>
+          </div>
         </div>
-        <button id="btn-csv" class="btn">Dosyayı Analiz Et ve Seçili Yöntemlerle Tahmin Et</button>
+        <button id="btn-csv" class="btn">Dosyayı Standartlaştır ve Seçili Yöntemlerle Tahmin Et</button>
         <div style="margin-top: 10px;">
-          <button id="btn-sample-epias" type="button" class="btn btn-secondary">Örnek 192 Saatlik EPİAŞ CSV İndir</button>
+          <button id="btn-sample-epias" type="button" class="btn btn-secondary">Örnek Saatlik Tüketim CSV İndir</button>
         </div>
         <p class="note">
-          Sistem dosyadaki tüketim sütununu otomatik algılar; 192+ saatlik dosyalarda son 24 saat üzerinde canlı hata ölçütlerini de hesaplar.
+          Sistem dosyadaki ayırıcıyı, Türkçe ondalık formatını, eksik verileri ve tüketim sütununu otomatik algılar. Harici bir tesis/bölge verisi yüklendiğinde kendi min-maks aralığına göre standartlaştırılarak tüm yöntemlerle çalıştırılır.
         </p>
       </div>
 
       <!-- SEKME 3: HIZLI DEMO -->
       <div id="tab-demo" class="tab-panel">
         <p style="font-size: 0.9rem; color: #334155; margin-bottom: 12px;">
-          Hazır veri dosyanız veya EPİAŞ hesabınız yoksa, seçtiğiniz tüm yöntemleri ve hata ölçütlerini temsili 192 saatlik ulusal tüketim profiliyle tek tıkla kıyaslayabilirsiniz.
+          Hazır veri dosyanız veya EPİAŞ hesabınız yoksa, seçtiğiniz girdi penceresi ve yöntemlerle temsili ulusal saatlik tüketim profili üzerinde tek tıkla kıyaslama yapabilirsiniz.
         </p>
-        <button id="btn-demo-epias" class="btn">EPİAŞ (MWh) Çoklu Model Demosunu Çalıştır</button>
+        <button id="btn-demo-epias" class="btn">Çoklu Model Demosunu Çalıştır</button>
       </div>
     </div>
 
@@ -520,6 +572,18 @@
         </div>
       </div>
 
+      <!-- GRAFİKTE GÖSTER ÇOKLU FİLTRESİ -->
+      <div id="chart-filter-bar" class="chart-toolbar hidden">
+        <span style="font-size: 0.8rem; font-weight: 600; color: #475569;">Grafikte Göster:</span>
+        <div class="dropdown" id="dd-chart-models" style="min-width: 235px;">
+          <button type="button" class="dropdown-toggle" id="dd-chart-models-btn" style="padding: 7px 10px; font-size: 0.82rem;">
+            <span class="dd-text">Tümü seçili</span>
+            <span>▾</span>
+          </button>
+          <div class="dropdown-menu" id="dd-chart-models-menu"></div>
+        </div>
+      </div>
+
       <div id="chart"></div>
 
       <!-- CANLI DOĞRULAMA HATA ÖLÇÜTLERİ TABLOSU -->
@@ -538,7 +602,7 @@
 
       <!-- SAATLİK TAHMİN TABLOSU -->
       <div class="section-title">
-        <span>Saatlik Tahmin Değerleri (MWh)</span>
+        <span id="table-title">Saatlik Tahmin Değerleri</span>
         <span id="table-sub" class="section-sub"></span>
       </div>
       <div class="table-wrap">
@@ -550,7 +614,7 @@
     </div>
 
     <footer>
-      Veri Kaynağı: EPİAŞ Şeffaflık Platformu · Çoklu Model Kısa Dönem Saatlik Yük Tahmini<br />
+      Veri Kaynağı: EPİAŞ Şeffaflık Platformu ve Kullanıcı Tüketim Verileri · Çoklu Model Kısa Dönem Saatlik Yük Tahmini<br />
       Bu uygulama yalnızca akademik araştırma ve gösterim amaçlıdır; üretilen tahminler ticari veya operasyonel karar tavsiyesi niteliği taşımaz.
     </footer>
   </div>

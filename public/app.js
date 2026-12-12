@@ -3,7 +3,7 @@ let LAST_RESULT = null;
 let HISTORY = [];
 let ACTIVE_HISTORY_ID = null;
 
-const HISTORY_KEY = "epias_yuk_tahmin_history_v3";
+const HISTORY_KEY = "epias_yuk_tahmin_history_v4";
 const MAX_HISTORY = 3;
 
 const MODEL_META = {
@@ -17,9 +17,9 @@ const MODEL_META = {
   lstm_only: { name: "Tekil LSTM", color: "#b45309", dash: "dash" },
   bilstm: { name: "Bi-LSTM", color: "#4f46e5", dash: "dashdot" },
   svr: { name: "Doğrusal SVR", color: "#059669", dash: "solid" },
-  ridge: { name: "Ridge (AR-168)", color: "#0d9488", dash: "dash" },
+  ridge: { name: "Ridge Regresyon", color: "#0d9488", dash: "dash" },
   holt_winters: { name: "Holt-Winters", color: "#0891b2", dash: "dot" },
-  wma: { name: "WMA (7 Günlük)", color: "#475569", dash: "dot" },
+  wma: { name: "WMA (Ağırlıklı Ort.)", color: "#475569", dash: "dot" },
   seasonal_naive: { name: "Mevsimsel Naif", color: "#94a3b8", dash: "dot" },
 };
 
@@ -36,7 +36,7 @@ async function initModels() {
     const res = await fetch("models_weights.json");
     if (!res.ok) throw new Error("models_weights.json bulunamadı.");
     MODEL_BUNDLE = await res.json();
-    statusEl.textContent = "14 Model Hazır (EPİAŞ · MWh)";
+    statusEl.textContent = "14 Model × 5 Pencere Hazır";
     statusEl.style.background = "rgba(34, 197, 94, 0.25)";
   } catch (err) {
     statusEl.textContent = "Model yükleme hatası";
@@ -45,25 +45,21 @@ async function initModels() {
 }
 
 function setupDropdowns() {
-  const dds = [
-    { id: "dd-models", fallback: "Yöntem seçin..." },
-    { id: "dd-metrics", fallback: "Ölçüt seçin..." },
+  const configs = [
+    { id: "dd-models", fallback: "Yöntem seçin...", allBtn: "btn-models-all", clearBtn: "btn-models-clear" },
+    { id: "dd-metrics", fallback: "Ölçüt seçin...", allBtn: "btn-metrics-all", clearBtn: "btn-metrics-clear" },
   ];
 
-  dds.forEach(({ id, fallback }) => {
+  configs.forEach(({ id, fallback, allBtn, clearBtn }) => {
     const el = document.getElementById(id);
     const btn = el.querySelector(".dropdown-toggle");
     const txt = el.querySelector(".dd-text");
 
     const updateLabel = () => {
-      const checked = Array.from(el.querySelectorAll("input:checked"));
-      if (!checked.length) {
-        txt.textContent = fallback;
-      } else if (checked.length <= 2) {
-        txt.textContent = checked.map((c) => MODEL_META[c.value]?.name || c.value).join(", ");
-      } else {
-        txt.textContent = `${checked.length} adet seçildi`;
-      }
+      const checked = Array.from(el.querySelectorAll("input[type='checkbox']:checked"));
+      if (!checked.length) txt.textContent = fallback;
+      else if (checked.length <= 2) txt.textContent = checked.map((c) => MODEL_META[c.value]?.name || c.value).join(", ");
+      else txt.textContent = `${checked.length} adet seçildi`;
     };
 
     btn.addEventListener("click", (e) => {
@@ -74,9 +70,20 @@ function setupDropdowns() {
       el.classList.toggle("open");
     });
 
-    el.querySelectorAll("input[type='checkbox']").forEach((cb) => {
-      cb.addEventListener("change", updateLabel);
+    el.querySelectorAll("input[type='checkbox']").forEach((cb) => cb.addEventListener("change", updateLabel));
+
+    document.getElementById(allBtn)?.addEventListener("click", (e) => {
+      e.stopPropagation();
+      el.querySelectorAll("input[type='checkbox']").forEach((cb) => (cb.checked = true));
+      updateLabel();
     });
+
+    document.getElementById(clearBtn)?.addEventListener("click", (e) => {
+      e.stopPropagation();
+      el.querySelectorAll("input[type='checkbox']").forEach((cb) => (cb.checked = false));
+      updateLabel();
+    });
+
     updateLabel();
   });
 
@@ -93,6 +100,10 @@ function getSelectedModels() {
 
 function getSelectedMetrics() {
   return Array.from(document.querySelectorAll("#dd-metrics input:checked")).map((c) => c.value);
+}
+
+function getInputWindow() {
+  return Number(document.getElementById("input-window-select").value) || 168;
 }
 
 function getHorizon() {
@@ -144,7 +155,7 @@ function renderHistory() {
     return `
       <button type="button" class="history-item ${isActive}" data-id="${item.id}">
         <div class="h-top">
-          <span class="h-tag">${item.modeTag} · ${item.horizon}s</span>
+          <span class="h-tag">${item.modeTag} · Girdi:${item.inputLen}s → ${item.horizon}s</span>
           <span class="h-time">${item.savedAt || ""}</span>
         </div>
         <div class="h-source" title="${item.source}">${item.source}</div>
@@ -165,7 +176,7 @@ function renderHistory() {
 }
 
 // ---------------------------------------------------------
-// 2. SİNİR AĞI VE GELENEKSEL MODEL MOTORLARI (14 MODEL)
+// 2. SİNİR AĞI VE GELENEKSEL MODEL MOTORLARI (14 MODEL × 5 PENCERE)
 // ---------------------------------------------------------
 function actFn(v, name) {
   if (name === "relu") return v > 0 ? v : 0;
@@ -265,7 +276,7 @@ function runLayer(x, layer) {
 
     for (let t = 0; t < x.length; t++) {
       const xt = x[t];
-      if (xt[0] === -1.0) continue; // Masking katmanı: -1.0 değerini atla
+      if (xt[0] === -1.0) continue;
 
       for (let u = 0; u < units; u++) {
         let zv = b[u], rv = b[units + u];
@@ -334,18 +345,18 @@ function runLinear(vec, model) {
   return out;
 }
 
-function runDLinear(scaled168, dl) {
+function runDLinear(scaledIn, dl) {
   const half = Math.floor((dl.kernel_size || 25) / 2);
-  const T = scaled168.length;
+  const T = scaledIn.length;
   const trend = new Float64Array(T);
   const seasonal = new Float64Array(T);
   for (let t = 0; t < T; t++) {
     const s = Math.max(0, t - half);
     const e = Math.min(T - 1, t + half);
     let sum = 0;
-    for (let i = s; i <= e; i++) sum += scaled168[i];
+    for (let i = s; i <= e; i++) sum += scaledIn[i];
     trend[t] = sum / (e - s + 1);
-    seasonal[t] = scaled168[t] - trend[t];
+    seasonal[t] = scaledIn[t] - trend[t];
   }
   const outT = runLinear(trend, dl.trend);
   const outS = runLinear(seasonal, dl.seasonal);
@@ -372,16 +383,16 @@ function layerNorm2D(mat, gamma, beta, eps = 1e-5) {
   return out;
 }
 
-function runTransformer(scaled168, tr) {
+function runTransformer(scaledIn, tr) {
   const { W: pcW, b: pcB, strides } = tr.patch_conv;
-  const T = Math.floor(scaled168.length / strides);
+  const T = Math.floor(scaledIn.length / strides);
   const D = pcB.length;
   const x = new Array(T);
   for (let t = 0; t < T; t++) {
     const row = new Float64Array(D);
     for (let d = 0; d < D; d++) {
       let s = pcB[d];
-      for (let k = 0; k < strides; k++) s += scaled168[t * strides + k] * pcW[k][0][d];
+      for (let k = 0; k < strides; k++) s += scaledIn[t * strides + k] * pcW[k][0][d];
       row[d] = s + tr.pos_emb[t][d];
     }
     x[t] = row;
@@ -465,37 +476,41 @@ function runTransformer(scaled168, tr) {
   return runLayer(Float64Array.from(flat), { type: "Dense", activation: "linear", ...tr.out });
 }
 
-function runHoltWinters(raw168) {
+function runHoltWinters(rawIn) {
   const m = 24;
   const alpha = 0.25, beta = 0.05, gamma = 0.25;
-  let level = raw168.slice(0, m).reduce((a, b) => a + b, 0) / m;
-  const secondMean = raw168.slice(m, 2 * m).reduce((a, b) => a + b, 0) / m;
-  let trend = (secondMean - level) / m;
-  const season = raw168.slice(0, m).map((v) => v - level);
+  let level = rawIn.slice(0, m).reduce((a, b) => a + b, 0) / m;
+  let trend = 0;
+  if (rawIn.length >= 2 * m) {
+    const secondMean = rawIn.slice(m, 2 * m).reduce((a, b) => a + b, 0) / m;
+    trend = (secondMean - level) / m;
+  }
+  const season = rawIn.slice(0, m).map((v) => v - level);
 
-  for (let t = m; t < raw168.length; t++) {
+  for (let t = m; t < rawIn.length; t++) {
     const idx = t % m;
     const prevLevel = level;
-    level = alpha * (raw168[t] - season[idx]) + (1 - alpha) * (level + trend);
+    level = alpha * (rawIn[t] - season[idx]) + (1 - alpha) * (level + trend);
     trend = beta * (level - prevLevel) + (1 - beta) * trend;
-    season[idx] = gamma * (raw168[t] - level) + (1 - gamma) * season[idx];
+    season[idx] = gamma * (rawIn[t] - level) + (1 - gamma) * season[idx];
   }
 
   const out = [];
   for (let h = 1; h <= 24; h++) {
-    const idx = (raw168.length + h - 1) % m;
+    const idx = (rawIn.length + h - 1) % m;
     out.push(Number((level + h * trend + season[idx]).toFixed(2)));
   }
   return out;
 }
 
-function runWMA7(raw168) {
+function runWMA(rawIn) {
+  const numDays = Math.max(1, Math.floor(rawIn.length / 24));
   const out = [];
   for (let h = 0; h < 24; h++) {
     let wSum = 0, vSum = 0;
-    for (let d = 0; d < 7; d++) {
-      const w = d + 1; // Yakın günlere daha yüksek ağırlık (1..7)
-      vSum += w * raw168[d * 24 + h];
+    for (let d = 0; d < numDays; d++) {
+      const w = d + 1;
+      vSum += w * rawIn[d * 24 + h];
       wSum += w;
     }
     out.push(Number((vSum / wSum).toFixed(2)));
@@ -503,49 +518,58 @@ function runWMA7(raw168) {
   return out;
 }
 
-function runSingleModel(modelKey, raw168, bundle) {
-  const sc = bundle.scaler;
+function runSeasonalNaive(rawIn) {
+  const ref = rawIn.length >= 168 ? rawIn.slice(-168, -144) : rawIn.slice(-24);
+  return ref.map((v) => Number(v.toFixed(2)));
+}
+
+function runSingleModel(modelKey, rawIn, winBundle, sc) {
   const inv = (vec) => Array.from(vec, (v) => Number(((v - sc.min) / sc.scale).toFixed(2)));
 
-  if (modelKey === "seasonal_naive") return raw168.slice(0, 24).map((v) => Number(v.toFixed(2)));
-  if (modelKey === "holt_winters") return runHoltWinters(raw168);
-  if (modelKey === "wma") return runWMA7(raw168);
+  if (modelKey === "seasonal_naive") return runSeasonalNaive(rawIn);
+  if (modelKey === "holt_winters") return runHoltWinters(rawIn);
+  if (modelKey === "wma") return runWMA(rawIn);
 
-  const scaled168 = raw168.map((v) => v * sc.scale + sc.min);
-  const x2D = scaled168.map((v) => Float64Array.from([v]));
+  const scaledIn = rawIn.map((v) => v * sc.scale + sc.min);
+  const x2D = scaledIn.map((v) => Float64Array.from([v]));
 
-  if (modelKey === "ridge") return inv(runLinear(scaled168, bundle.ridge));
-  if (modelKey === "svr") return inv(runLinear(scaled168, bundle.svr));
-  if (modelKey === "mlp") return inv(runTrunk(Float64Array.from(scaled168), bundle.mlp.trunk));
-  if (modelKey === "dlinear") return inv(runDLinear(scaled168, bundle.dlinear));
-  if (modelKey === "cnn_only") return inv(runTrunk(x2D, bundle.cnn_only.trunk));
-  if (modelKey === "tcn") return inv(runTrunk(x2D, bundle.tcn.trunk));
-  if (modelKey === "lstm_only") return inv(runTrunk(x2D, bundle.lstm_only.trunk));
-  if (modelKey === "transformer") return inv(runTransformer(scaled168, bundle.transformer));
+  if (modelKey === "ridge") return inv(runLinear(scaledIn, winBundle.ridge));
+  if (modelKey === "svr") return inv(runLinear(scaledIn, winBundle.svr));
+  if (modelKey === "mlp") return inv(runTrunk(Float64Array.from(scaledIn), winBundle.mlp.trunk));
+  if (modelKey === "dlinear") return inv(runDLinear(scaledIn, winBundle.dlinear));
+  if (modelKey === "cnn_only") return inv(runTrunk(x2D, winBundle.cnn_only.trunk));
+  if (modelKey === "tcn") return inv(runTrunk(x2D, winBundle.tcn.trunk));
+  if (modelKey === "lstm_only") return inv(runTrunk(x2D, winBundle.lstm_only.trunk));
+  if (modelKey === "transformer") return inv(runTransformer(scaledIn, winBundle.transformer));
 
   if (modelKey === "gru") {
-    const xMasked = raw168.map((v, i) => Float64Array.from([v === 0 ? -1.0 : scaled168[i]]));
-    return inv(runTrunk(xMasked, bundle.gru.trunk));
+    const xMasked = rawIn.map((v, i) => Float64Array.from([v === 0 ? -1.0 : scaledIn[i]]));
+    return inv(runTrunk(xMasked, winBundle.gru.trunk));
   }
 
   if (modelKey === "bilstm") {
-    const fwd = runLayer(x2D, bundle.bilstm.forward);
-    const bwd = runLayer([...x2D].reverse(), bundle.bilstm.backward);
+    const fwd = runLayer(x2D, winBundle.bilstm.forward);
+    const bwd = runLayer([...x2D].reverse(), winBundle.bilstm.backward);
     const concat = new Float64Array(fwd.length + bwd.length);
     concat.set(fwd, 0);
     concat.set(bwd, fwd.length);
-    return inv(runTrunk(concat, bundle.bilstm.head));
+    return inv(runTrunk(concat, winBundle.bilstm.head));
   }
 
   if (modelKey === "cnn_lstm") {
-    const point = inv(runTrunk(x2D, bundle.point.trunk));
-    const qOut = runTrunk(x2D, bundle.quantile.trunk);
-    return {
-      point,
-      q10: inv(runLayer(qOut, bundle.quantile.heads.q10)),
-      q50: inv(runLayer(qOut, bundle.quantile.heads.q50)),
-      q90: inv(runLayer(qOut, bundle.quantile.heads.q90)),
-    };
+    const point = inv(runTrunk(x2D, winBundle.point.trunk));
+    const qOut = runTrunk(x2D, winBundle.quantile.trunk);
+    const raw10 = inv(runLayer(qOut, winBundle.quantile.heads.q10));
+    const raw50 = inv(runLayer(qOut, winBundle.quantile.heads.q50));
+    const raw90 = inv(runLayer(qOut, winBundle.quantile.heads.q90));
+    const q10 = [], q50 = [], q90 = [];
+    for (let i = 0; i < point.length; i++) {
+      const s = [raw10[i], raw50[i], raw90[i]].sort((a, b) => a - b);
+      q10.push(s[0]);
+      q50.push(s[1]);
+      q90.push(s[2]);
+    }
+    return { point, q10, q50, q90 };
   }
   throw new Error("Bilinmeyen model: " + modelKey);
 }
@@ -575,7 +599,7 @@ function calcMetrics(yTrue, yPred, naiveMae, q10 = null, q90 = null) {
   const n = yTrue.length;
   let sumAbs = 0, sumSq = 0, sumMape = 0, sumSmape = 0, sumBias = 0;
   for (let i = 0; i < n; i++) {
-    const diff = yPred[i] - yTrue[i]; // + fazla tahmin, - eksik tahmin
+    const diff = yPred[i] - yTrue[i];
     sumBias += diff;
     sumAbs += Math.abs(diff);
     sumSq += diff * diff;
@@ -629,7 +653,22 @@ function formatNowTR() {
   return `${dd}.${mm} ${hh}:${min}`;
 }
 
-function predictAll(rawSeries, sourceText, modeTag, lastDateIso = null) {
+function buildEffectiveScaler(arr, baseScaler, allowDynamic = false) {
+  if (!allowDynamic) return { sc: baseScaler, isDynamic: false };
+  const sMin = Math.min(...arr);
+  const sMax = Math.max(...arr);
+  const inRange = sMin >= baseScaler.data_min * 0.75 && sMax <= baseScaler.data_max * 1.25;
+  if (inRange) return { sc: baseScaler, isDynamic: false };
+
+  const span = Math.max(sMax - sMin, 1e-3);
+  const effMin = Math.max(0, sMin - 0.05 * span);
+  const effMax = sMax + 0.05 * span;
+  const scale = 1.0 / Math.max(effMax - effMin, 1e-6);
+  const min = -effMin * scale;
+  return { sc: { scale, min, data_min: effMin, data_max: effMax }, isDynamic: true };
+}
+
+function predictAll(rawSeries, sourceText, modeTag, options = {}) {
   if (!MODEL_BUNDLE || !MODEL_BUNDLE.epias) {
     throw new Error("Modeller henüz yüklenmedi. Lütfen birkaç saniye bekleyip tekrar deneyin.");
   }
@@ -638,21 +677,51 @@ function predictAll(rawSeries, sourceText, modeTag, lastDateIso = null) {
   if (!selectedModels.length) throw new Error("Lütfen en az bir tahmin yöntemi seçin.");
 
   const selectedMetrics = getSelectedMetrics();
+  const inputLen = getInputWindow();
   const horizon = getHorizon();
+  const unit = options.unit || MODEL_BUNDLE.epias.unit || "MWh";
 
   const t0 = performance.now();
   const bundle = MODEL_BUNDLE.epias;
+  const winBundle = bundle.windows[String(inputLen)];
+  if (!winBundle) throw new Error(`${inputLen} saatlik model ağırlıkları bulunamadı.`);
+
   const { arr, nanCount, zeroCount } = cleanSeries(rawSeries, bundle.scaler.data_min);
+  if (arr.length < inputLen) {
+    throw new Error(`Seçilen ${inputLen} saatlik girdi penceresi için dosyada en az ${inputLen} satır veri bulunmalıdır (Mevcut: ${arr.length}).`);
+  }
+
+  const { sc, isDynamic } = buildEffectiveScaler(arr, bundle.scaler, Boolean(options.allowDynamicScale));
+
   const warnings = [];
   if (nanCount > 0) warnings.push(`${nanCount} adet eksik veri doğrusal enterpolasyonla tamamlandı.`);
-  if (zeroCount > 0) warnings.push(`${zeroCount} adet 0 MWh kesinti/anomali tespit edildi (GRU Masking aktif).`);
+  if (zeroCount > 0) warnings.push(`${zeroCount} adet 0 ${unit} kesinti/anomali tespit edildi (GRU Masking aktif).`);
+  if (isDynamic) {
+    warnings.push(
+      `<strong>Dinamik Ölçekleme Aktif:</strong> Harici tüketim verisi kendi min-maks aralığına göre standartlaştırıldı. Günlük ve haftalık periyodik döngüsü belirgin profillerde (bina, kampüs, dağıtım fideri) genellikle tutarlı sonuçlar alınırken, vardiya düzeni değişken sanayi yüklerinde hata payı artabilir; performansları aşağıdaki canlı doğrulama tablosundan karşılaştırabilirsiniz.`
+    );
+  }
 
-  const raw168 = arr.slice(-168);
+  // Aşırı Öğrenme / Genelleme Farkı Analizi
+  const overfitNotes = [];
+  for (const key of selectedModels) {
+    const bm = winBundle.benchmarks?.[key];
+    if (bm && typeof bm.gap === "number" && bm.gap >= 0.65) {
+      overfitNotes.push(`${MODEL_META[key].name} (Eğitim: %${bm.train_MAPE} → Test: %${bm.MAPE}, Fark: +%${bm.gap})`);
+    }
+  }
+  if (overfitNotes.length > 0) {
+    warnings.push(
+      `<strong>Genelleme / Aşırı Öğrenme Notu (${inputLen}s Girdi):</strong> Yüksek boyutlu girdi penceresinde şu yöntemlerde eğitim–test genelleme farkı gözlenmiştir: ${overfitNotes.join("; ")}. Daha dengeli genelleme için 168 saatlik pencereyle kıyaslama yapabilirsiniz.`
+    );
+  }
+
+  const rawIn = arr.slice(-inputLen);
   const predictions = {};
   let q10 = null, q50 = null, q90 = null;
 
   for (const key of selectedModels) {
-    const out = runSingleModel(key, raw168, bundle);
+    const out = runSingleModel(key, rawIn, winBundle, sc);
     if (key === "cnn_lstm") {
       predictions[key] = out.point.slice(0, horizon);
       q10 = out.q10.slice(0, horizon);
@@ -664,15 +733,15 @@ function predictAll(rawSeries, sourceText, modeTag, lastDateIso = null) {
   }
 
   let liveMetrics = null;
-  if (arr.length >= 192 && selectedMetrics.length > 0) {
-    const btIn = arr.slice(-192, -24);
-    const btTrue = arr.slice(-24, -24 + horizon);
-    const btNaive = btIn.slice(0, horizon);
+  if (arr.length >= inputLen + 24 && selectedMetrics.length > 0) {
+    const btIn = arr.slice(-(inputLen + 24), -24);
+    const btTrue = arr.slice(-24).slice(0, horizon);
+    const btNaive = btIn.slice(-24).slice(0, horizon);
     const naiveMae = btTrue.reduce((acc, v, i) => acc + Math.abs(v - btNaive[i]), 0) / horizon;
 
     liveMetrics = {};
     for (const key of selectedModels) {
-      const btOut = runSingleModel(key, btIn, bundle);
+      const btOut = runSingleModel(key, btIn, winBundle, sc);
       if (key === "cnn_lstm") {
         liveMetrics[key] = calcMetrics(
           btTrue,
@@ -690,8 +759,8 @@ function predictAll(rawSeries, sourceText, modeTag, lastDateIso = null) {
   const elapsedMs = Math.round(performance.now() - t0);
 
   let histLabels, predLabels;
-  if (lastDateIso && !Number.isNaN(Date.parse(lastDateIso))) {
-    const baseMs = Date.parse(lastDateIso);
+  if (options.lastDateIso && !Number.isNaN(Date.parse(options.lastDateIso))) {
+    const baseMs = Date.parse(options.lastDateIso);
     const fmt = (ms) => {
       const d = new Date(ms + 3 * 3600 * 1000);
       const dd = String(d.getUTCDate()).padStart(2, "0");
@@ -710,16 +779,17 @@ function predictAll(rawSeries, sourceText, modeTag, lastDateIso = null) {
     id: `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
     savedAt: formatNowTR(),
     modeTag,
+    inputLen,
     horizon,
     selectedModels,
     selectedMetrics,
-    unit: bundle.unit,
+    unit,
     source: sourceText,
     elapsedMs,
     zeroCount,
     warnings,
     histLabels,
-    histValues: raw168.slice(-24).map((v) => Number(v.toFixed(2))),
+    histValues: rawIn.slice(-24).map((v) => Number(v.toFixed(2))),
     predLabels,
     predictions,
     q10,
@@ -730,7 +800,7 @@ function predictAll(rawSeries, sourceText, modeTag, lastDateIso = null) {
 }
 
 // ---------------------------------------------------------
-// 4. GRAFİK ÇİZİMİ (ZOOM KİLİTLİ + MOBİL UYUMLU)
+// 4. GRAFİK ÇİZİMİ (ÇOKLU FİLTRE + ZOOM KİLİTLİ + TEMİZ EKSEN)
 // ---------------------------------------------------------
 function formatTickLabel(lbl) {
   const parts = lbl.split(" ");
@@ -740,44 +810,103 @@ function formatTickLabel(lbl) {
   return `<b>${lbl}</b>`;
 }
 
-function drawChart(res) {
+function getVisibleChartModels() {
+  const bar = document.getElementById("chart-filter-bar");
+  if (!LAST_RESULT) return [];
+  if (!bar || bar.classList.contains("hidden")) return LAST_RESULT.selectedModels;
+  return Array.from(document.querySelectorAll("#dd-chart-models-menu input[type='checkbox']:checked")).map((c) => c.value);
+}
+
+function setupChartFilter(res) {
+  const bar = document.getElementById("chart-filter-bar");
+  const dd = document.getElementById("dd-chart-models");
+  const btn = document.getElementById("dd-chart-models-btn");
+  const txt = btn.querySelector(".dd-text");
+  const menu = document.getElementById("dd-chart-models-menu");
+
+  if (res.selectedModels.length <= 1) {
+    bar.classList.add("hidden");
+    return;
+  }
+
+  bar.classList.remove("hidden");
+  menu.innerHTML =
+    `<div class="dd-actions">
+       <button type="button" id="btn-chart-all" class="btn btn-secondary">Tümünü Seç</button>
+       <button type="button" id="btn-chart-none" class="btn btn-secondary">Temizle</button>
+     </div>` +
+    res.selectedModels
+      .map((k) => `<label class="dd-item"><input type="checkbox" value="${k}" checked /> ${MODEL_META[k].name}</label>`)
+      .join("");
+
+  const updateChartFromFilter = () => {
+    const checked = getVisibleChartModels();
+    if (checked.length === res.selectedModels.length) txt.textContent = `Tümü (${checked.length} Model)`;
+    else if (checked.length === 0) txt.textContent = "Sadece Gerçekleşen";
+    else if (checked.length <= 2) txt.textContent = checked.map((k) => MODEL_META[k].name).join(", ");
+    else txt.textContent = `${checked.length} / ${res.selectedModels.length} model seçili`;
+    drawChart(LAST_RESULT, checked);
+  };
+
+  btn.onclick = (e) => {
+    e.stopPropagation();
+    document.querySelectorAll(".dropdown").forEach((d) => {
+      if (d !== dd) d.classList.remove("open");
+    });
+    dd.classList.toggle("open");
+  };
+
+  menu.querySelectorAll("input[type='checkbox']").forEach((cb) => cb.addEventListener("change", updateChartFromFilter));
+
+  document.getElementById("btn-chart-all").onclick = (e) => {
+    e.stopPropagation();
+    menu.querySelectorAll("input[type='checkbox']").forEach((cb) => (cb.checked = true));
+    updateChartFromFilter();
+  };
+
+  document.getElementById("btn-chart-none").onclick = (e) => {
+    e.stopPropagation();
+    menu.querySelectorAll("input[type='checkbox']").forEach((cb) => (cb.checked = false));
+    updateChartFromFilter();
+  };
+
+  txt.textContent = `Tümü (${res.selectedModels.length} Model)`;
+}
+
+function drawChart(res, visibleModels = null) {
   const isMobile = window.innerWidth < 640;
   const allLabels = [...res.histLabels, ...res.predLabels];
   const lastHistX = res.histLabels[res.histLabels.length - 1];
   const lastHistY = res.histValues[res.histValues.length - 1];
 
   const totalLen = allLabels.length;
-  const step = isMobile ? Math.max(6, Math.floor(totalLen / 4)) : Math.max(4, Math.floor(totalLen / 8));
-  const tickIndices = [];
+  const step = isMobile ? Math.max(8, Math.floor(totalLen / 4)) : Math.max(4, Math.floor(totalLen / 8));
+  const minGap = isMobile ? 4 : 3;
+
+  let tickIndices = [];
   for (let i = 0; i < totalLen; i += step) tickIndices.push(i);
-  if (!tickIndices.includes(23)) tickIndices.push(23);
-  if (!tickIndices.includes(totalLen - 1)) tickIndices.push(totalLen - 1);
-  tickIndices.sort((a, b) => a - b);
+  tickIndices = tickIndices.filter((i) => Math.abs(i - 23) >= minGap && Math.abs(i - (totalLen - 1)) >= 2);
+  tickIndices.push(23, totalLen - 1);
+  tickIndices = [...new Set(tickIndices)].sort((a, b) => a - b);
 
   const tickVals = tickIndices.map((i) => allLabels[i]);
   const tickText = tickVals.map(formatTickLabel);
+  const modelsToDraw = visibleModels !== null ? visibleModels : res.selectedModels;
 
   const traces = [
     {
       x: res.histLabels,
       y: res.histValues,
       mode: "lines+markers",
-      name: "Gerçekleşen (24s)",
+      name: "Gerçekleşen (Son 24s)",
       line: { color: "#1d4ed8", width: 2.3 },
       marker: { size: isMobile ? 3 : 4 },
     },
   ];
 
-  if (res.q10 && res.q90) {
+  if (res.q10 && res.q90 && modelsToDraw.includes("cnn_lstm")) {
     traces.push(
-      {
-        x: res.predLabels,
-        y: res.q90,
-        mode: "lines",
-        line: { width: 0 },
-        showlegend: false,
-        hoverinfo: "skip",
-      },
+      { x: res.predLabels, y: res.q90, mode: "lines", line: { width: 0 }, showlegend: false, hoverinfo: "skip" },
       {
         x: res.predLabels,
         y: res.q10,
@@ -791,14 +920,14 @@ function drawChart(res) {
     );
   }
 
-  for (const key of res.selectedModels) {
+  for (const key of modelsToDraw) {
     const meta = MODEL_META[key];
     traces.push({
       x: [lastHistX, ...res.predLabels],
       y: [lastHistY, ...res.predictions[key]],
       mode: "lines+markers",
       name: meta.name,
-      line: { color: meta.color, width: 2.1, dash: meta.dash },
+      line: { color: meta.color, width: modelsToDraw.length <= 3 ? 2.4 : 2.0, dash: meta.dash },
       marker: { size: isMobile ? 3 : 4.5 },
     });
   }
@@ -807,12 +936,7 @@ function drawChart(res) {
     "chart",
     traces,
     {
-      margin: {
-        t: 34,
-        r: isMobile ? 10 : 20,
-        b: isMobile ? 105 : 88,
-        l: isMobile ? 46 : 64,
-      },
+      margin: { t: 34, r: isMobile ? 10 : 20, b: isMobile ? 105 : 88, l: isMobile ? 46 : 64 },
       hovermode: isMobile ? "closest" : "x unified",
       dragmode: false,
       legend: {
@@ -888,7 +1012,7 @@ function renderResult(res, saveToHistory = true) {
   if (saveToHistory) addToHistory(res);
 
   document.getElementById("results-card").classList.remove("hidden");
-  document.getElementById("res-title").textContent = `EPİAŞ — ${res.horizon} Saatlik Çoklu Yük Tahmini (${res.unit})`;
+  document.getElementById("res-title").textContent = `Girdi: ${res.inputLen}s → ${res.horizon} Saatlik Çoklu Yük Tahmini (${res.unit})`;
   document.getElementById("res-source").textContent = `Kaynak: ${res.source} · ${res.savedAt || ""}`;
 
   const warnBox = document.getElementById("warn-box");
@@ -918,12 +1042,13 @@ function renderResult(res, saveToHistory = true) {
   document.getElementById("kpi-zero").textContent = res.zeroCount === 0 ? "Temiz (0)" : `${res.zeroCount} Anomali`;
   document.getElementById("kpi-time").textContent = `Hesaplama: ${res.elapsedMs} ms`;
 
-  drawChart(res);
+  setupChartFilter(res);
+  drawChart(res, res.selectedModels);
 
   const mSec = document.getElementById("metrics-section");
   if (res.liveMetrics && res.selectedMetrics.length > 0) {
     mSec.classList.remove("hidden");
-    document.getElementById("metrics-sub").textContent = `Son 24 saatlik gerçekleşen veri üzerinde ${res.horizon} saatlik canlı doğrulama (+MBE: fazla, −MBE: eksik tahmin)`;
+    document.getElementById("metrics-sub").textContent = `Girdi: ${res.inputLen}s · Son 24s üzerinde ${res.horizon}s canlı doğrulama (+MBE: fazla, −MBE: eksik tahmin)`;
     document.getElementById("metrics-thead").innerHTML =
       `<tr><th>Yöntem</th>${res.selectedMetrics.map((m) => `<th>${m}</th>`).join("")}</tr>`;
     document.getElementById("metrics-tbody").innerHTML = res.selectedModels
@@ -945,7 +1070,8 @@ function renderResult(res, saveToHistory = true) {
     mSec.classList.add("hidden");
   }
 
-  document.getElementById("table-sub").textContent = `Ufuk: ${res.horizon} Saat`;
+  document.getElementById("table-title").textContent = `Saatlik Tahmin Değerleri (${res.unit})`;
+  document.getElementById("table-sub").textContent = `Girdi: ${res.inputLen}s · Ufuk: ${res.horizon}s`;
   document.getElementById("res-thead").innerHTML =
     `<tr><th>Saat</th>${res.selectedModels.map((k) => `<th>${MODEL_META[k].name}</th>`).join("")}${res.q10 ? "<th>q10</th><th>q90</th>" : ""}</tr>`;
 
@@ -961,11 +1087,11 @@ function renderResult(res, saveToHistory = true) {
 }
 
 window.addEventListener("resize", () => {
-  if (LAST_RESULT) drawChart(LAST_RESULT);
+  if (LAST_RESULT) drawChart(LAST_RESULT, getVisibleChartModels());
 });
 
 // ---------------------------------------------------------
-// 6. DOSYA OKUMA, DEMO VE DIŞA AKTARMA (CSV / PNG)
+// 6. DOSYA OKUMA, DEMO VE DIŞA AKTARMA
 // ---------------------------------------------------------
 function parseTurkishNumber(val) {
   if (typeof val === "number") return Number.isFinite(val) ? val : NaN;
@@ -978,7 +1104,7 @@ function parseTurkishNumber(val) {
   return Number.isFinite(n) ? n : NaN;
 }
 
-async function parseUploadedFile(file) {
+async function parseUploadedFile(file, minNeeded) {
   const name = file.name.toLowerCase();
   let rows = [];
   if (name.endsWith(".xlsx") || name.endsWith(".xls")) {
@@ -993,28 +1119,31 @@ async function parseUploadedFile(file) {
     rows = lines.map((line) => line.split(sep).map((cell) => cell.replace(/^"|"$/g, "").trim()));
   }
 
-  if (rows.length < 168) throw new Error(`Dosyada en az 168 saatlik veri olmalıdır (Okunan: ${rows.length}).`);
-
   const header = rows[0].map((c) => String(c || "").toLowerCase());
   const dataRows = header.some((h) => Number.isNaN(parseTurkishNumber(h))) ? rows.slice(1) : rows;
   const colCount = Math.max(...dataRows.slice(0, 20).map((r) => r.length));
-  const keywords = ["tüketim", "tuketim", "consumption", "aktif", "güç", "guc", "load", "mw", "yuk", "yük"];
+  const keywords = ["tüketim", "tuketim", "consumption", "aktif", "güç", "guc", "load", "mw", "kw", "yuk", "yük", "deger", "değer", "value"];
   const targetCol = header.findIndex((h) => keywords.some((k) => h.includes(k)));
   const extractCol = (ci) => dataRows.map((r) => parseTurkishNumber(r[ci]));
 
   let series = null;
   if (targetCol >= 0) {
     const cand = extractCol(targetCol);
-    if (cand.filter((v) => !Number.isNaN(v)).length >= 168) series = cand;
+    if (cand.filter((v) => !Number.isNaN(v)).length >= minNeeded) series = cand;
   }
   if (!series) {
     for (let ci = colCount - 1; ci >= 0; ci--) {
       const cand = extractCol(ci);
-      if (cand.filter((v) => !Number.isNaN(v)).length >= 168) { series = cand; break; }
+      if (cand.filter((v) => !Number.isNaN(v)).length >= minNeeded) {
+        series = cand;
+        break;
+      }
     }
   }
-  if (!series || series.length < 168) throw new Error("Geçerli sayısal yük sütunu bulunamadı.");
-  return series.slice(-192);
+  if (!series || series.length < minNeeded) {
+    throw new Error(`Seçilen ${minNeeded} saatlik girdi için dosyada yeterli sayısal tüketim verisi bulunamadı (Bulunan: ${series ? series.length : 0}).`);
+  }
+  return series.slice(-(minNeeded + 24));
 }
 
 function showError(msg) {
@@ -1024,7 +1153,7 @@ function showError(msg) {
   box.textContent = msg;
 }
 
-function makeDemoSeries(baseMs = Date.now(), length = 192) {
+function makeDemoSeries(baseMs = Date.now(), length = 744) {
   const out = [];
   for (let t = 0; t < length; t++) {
     const ms = baseMs - (length - 1 - t) * 3600 * 1000;
@@ -1072,21 +1201,22 @@ document.getElementById("btn-epias").addEventListener("click", async () => {
   const username = document.getElementById("epias-user").value.trim();
   const password = document.getElementById("epias-pass").value;
   const endDate = document.getElementById("epias-date").value;
+  const inputHours = getInputWindow();
   if (!username || !password) { showError("Lütfen EPİAŞ kullanıcı adı ve şifrenizi girin."); return; }
 
   const btn = document.getElementById("btn-epias");
   btn.disabled = true;
-  btn.textContent = "EPİAŞ'tan veri çekiliyor ve modeller çalıştırılıyor...";
+  btn.textContent = `EPİAŞ'tan ${inputHours + 24} saatlik veri çekiliyor...`;
   try {
     const resp = await fetch("/.netlify/functions/epias", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ username, password, endDate }),
+      body: JSON.stringify({ username, password, endDate, inputHours }),
     });
     const data = await resp.json();
     if (!resp.ok) throw new Error(data.error || "EPİAŞ verisi alınamadı.");
     const label = endDate ? `EPİAŞ Canlı API (${endDate})` : "EPİAŞ Şeffaflık Platformu (Canlı API)";
-    renderResult(predictAll(data.values, label, "Canlı API", data.lastDate), true);
+    renderResult(predictAll(data.values, label, "Canlı API", { lastDateIso: data.lastDate, unit: "MWh", allowDynamicScale: false }), true);
   } catch (err) {
     showError(err.message);
   } finally {
@@ -1099,9 +1229,11 @@ document.getElementById("btn-csv").addEventListener("click", async () => {
   showError("");
   const file = document.getElementById("csv-file").files[0];
   if (!file) { showError("Lütfen önce bir .csv veya .xlsx dosyası seçin."); return; }
+  const inputHours = getInputWindow();
+  const unit = document.getElementById("csv-unit").value || "MWh";
   try {
-    const values = await parseUploadedFile(file);
-    renderResult(predictAll(values, `Dosya: ${file.name}`, "CSV/Excel"), true);
+    const values = await parseUploadedFile(file, inputHours);
+    renderResult(predictAll(values, `Dosya: ${file.name}`, "CSV/Excel", { unit, allowDynamicScale: true }), true);
   } catch (err) {
     showError(err.message);
   }
@@ -1111,31 +1243,41 @@ document.getElementById("btn-demo-epias").addEventListener("click", () => {
   showError("");
   try {
     const nowMs = Date.now();
-    renderResult(predictAll(makeDemoSeries(nowMs, 192), "Hızlı Demo (192s Temsili Profil)", "Demo", new Date(nowMs).toISOString()), true);
+    const inputHours = getInputWindow();
+    const series = makeDemoSeries(nowMs, inputHours + 24);
+    renderResult(
+      predictAll(series, `Hızlı Demo (${inputHours}s Girdi Profili)`, "Demo", {
+        lastDateIso: new Date(nowMs).toISOString(),
+        unit: "MWh",
+        allowDynamicScale: false,
+      }),
+      true
+    );
   } catch (err) {
     showError(err.message);
   }
 });
 
 document.getElementById("btn-sample-epias").addEventListener("click", () => {
-  const values = makeDemoSeries(Date.now(), 192);
+  const inputHours = getInputWindow();
+  const values = makeDemoSeries(Date.now(), inputHours + 24);
   const lines = ["Saat_Indeks,Tuketim_MWh"];
   values.forEach((v, idx) => lines.push(`${idx + 1},${v}`));
-  triggerDownload(lines.join("\n"), "ornek_epias_192saat.csv");
+  triggerDownload(lines.join("\n"), `ornek_tuketim_${inputHours + 24}saat.csv`);
 });
 
 document.getElementById("btn-download-csv").addEventListener("click", () => {
   if (!LAST_RESULT) return;
   const r = LAST_RESULT;
-  const headers = ["Saat", ...r.selectedModels.map((k) => MODEL_META[k].name)];
-  if (r.q10) headers.push("Alt_q10", "Ust_q90");
+  const headers = ["Saat", ...r.selectedModels.map((k) => `${MODEL_META[k].name} (${r.unit})`)];
+  if (r.q10) headers.push(`Alt_q10 (${r.unit})`, `Ust_q90 (${r.unit})`);
   const lines = [headers.join(",")];
   r.predLabels.forEach((lbl, i) => {
     const row = [lbl, ...r.selectedModels.map((k) => r.predictions[k][i])];
     if (r.q10) row.push(r.q10[i], r.q90[i]);
     lines.push(row.join(","));
   });
-  triggerDownload(lines.join("\n"), `epias_tahmin_${r.horizon}saat.csv`);
+  triggerDownload(lines.join("\n"), `yuk_tahmin_girdi${r.inputLen}s_ufuk${r.horizon}s.csv`);
 });
 
 document.getElementById("btn-png-desktop").addEventListener("click", () => {
@@ -1145,7 +1287,7 @@ document.getElementById("btn-png-desktop").addEventListener("click", () => {
     width: 1280,
     height: 720,
     scale: 2,
-    filename: `epias_tahmin_masaustu_${LAST_RESULT.horizon}s`,
+    filename: `yuk_tahmin_masaustu_${LAST_RESULT.inputLen}s_${LAST_RESULT.horizon}s`,
   });
 });
 
@@ -1156,7 +1298,7 @@ document.getElementById("btn-png-mobile").addEventListener("click", () => {
     width: 480,
     height: 640,
     scale: 2,
-    filename: `epias_tahmin_mobil_${LAST_RESULT.horizon}s`,
+    filename: `yuk_tahmin_mobil_${LAST_RESULT.inputLen}s_${LAST_RESULT.horizon}s`,
   });
 });
 
