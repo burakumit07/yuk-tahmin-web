@@ -3,8 +3,11 @@ let LAST_RUN = null;
 let HISTORY = [];
 let ACTIVE_HISTORY_ID = null;
 let MODAL_LOCKED = false;
+let SINGLE_FOCUS_MODE = false;
+let CHART_FILTER_MODE = "all"; // "all" | "top3" | "custom"
 
 const HISTORY_KEY = "epias_yuk_tahmin_history_v5";
+const THEME_KEY = "epias_yuk_tahmin_theme";
 const MAX_HISTORY = 3;
 
 const MODEL_META = {
@@ -33,8 +36,48 @@ const WINDOW_LABELS = {
 };
 
 // ---------------------------------------------------------
-// 0. SAYI BİÇİMLENDİRME VE MODAL SİSTEMİ
+// 0. TEMA, SAYI BİÇİMLENDİRME VE MODAL SİSTEMİ
 // ---------------------------------------------------------
+function isDarkTheme() {
+  return document.documentElement.getAttribute("data-theme") === "dark";
+}
+
+function applyTheme(theme) {
+  const dark = theme === "dark";
+  document.documentElement.setAttribute("data-theme", dark ? "dark" : "light");
+  const icon = document.getElementById("theme-icon");
+  const lbl = document.getElementById("theme-label");
+  if (icon) icon.textContent = dark ? "☀️" : "🌙";
+  if (lbl) lbl.textContent = dark ? "Açık Tema" : "Koyu Tema";
+  try {
+    localStorage.setItem(THEME_KEY, dark ? "dark" : "light");
+  } catch {}
+  const view = getActiveView();
+  if (view) drawChart(view, getVisibleChartModels());
+}
+
+function setupThemeToggle() {
+  let saved = "light";
+  try {
+    saved = localStorage.getItem(THEME_KEY) || "light";
+  } catch {}
+  applyTheme(saved);
+
+  document.getElementById("theme-toggle-btn")?.addEventListener("click", () => {
+    applyTheme(isDarkTheme() ? "light" : "dark");
+  });
+}
+
+function setEpiasDateMaxToday() {
+  const dateEl = document.getElementById("epias-date");
+  if (!dateEl) return;
+  const nowTR = new Date(Date.now() + 3 * 3600 * 1000);
+  const yyyy = nowTR.getUTCFullYear();
+  const mm = String(nowTR.getUTCMonth() + 1).padStart(2, "0");
+  const dd = String(nowTR.getUTCDate()).padStart(2, "0");
+  dateEl.max = `${yyyy}-${mm}-${dd}`;
+}
+
 function fmtTR(val, decimals = 2) {
   if (val === null || val === undefined || Number.isNaN(val)) return "—";
   return Number(val).toLocaleString("tr-TR", {
@@ -90,7 +133,7 @@ function showCompositeInfoModal() {
       </div>
       <ul>
         <li><strong>3 Bağımsız Hata Ekseni:</strong> Yüzdesel hata (MAPE), büyük sapma cezası (RMSE) ve doğrusal mutlak hata (MAE) eşit ağırlıkla birleştirilir.</li>
-        <li><strong>Referans Eşiği (1,00):</strong> <strong>1,00</strong> değeri <em>Mevsimsel Naif</em> referansına eşittir.</li>
+        <li><strong>Referans Eşiği:</strong> <strong>1,00</strong> değeri <em>Mevsimsel Naif</em> referansına eşittir.</li>
         <li><strong>Nasıl Okunur?</strong> Skor 1,00'den ne kadar küçükse model o kadar başarılıdır. Örneğin <strong>0,45</strong> skoru, üç eksende naif referansa göre ortalama <strong>%55 hata azalması</strong> anlamına gelir.</li>
       </ul>
     `,
@@ -102,21 +145,25 @@ function showCompositeInfoModal() {
 // 1. BAŞLATMA, ÇOKLU AÇILIR LİSTELER VE GEÇMİŞ
 // ---------------------------------------------------------
 async function initModels() {
+  setupThemeToggle();
+  setEpiasDateMaxToday();
   setupDropdowns();
   setupModalListeners();
   setupSortListeners();
   loadHistory();
   renderHistory();
 
-  const statusEl = document.getElementById("model-status");
+  const statusText = document.getElementById("model-status-text");
+  const statusDot = document.getElementById("model-status-dot");
   try {
     const res = await fetch("models_weights.json");
     if (!res.ok) throw new Error("models_weights.json bulunamadı.");
     MODEL_BUNDLE = await res.json();
-    statusEl.textContent = "14 Model × 5 Pencere Hazır";
-    statusEl.style.background = "rgba(34, 197, 94, 0.25)";
+    statusText.textContent = "14 Model Hazır";
+    statusDot.classList.add("ready");
   } catch (err) {
-    statusEl.textContent = "Model yükleme hatası";
+    statusText.textContent = "Model yükleme hatası";
+    statusDot.classList.add("error");
     showError("Model ağırlıkları yüklenemedi: " + err.message);
   }
 }
@@ -273,7 +320,6 @@ function saveHistory() {
   try {
     localStorage.setItem(HISTORY_KEY, JSON.stringify(HISTORY.slice(0, MAX_HISTORY)));
   } catch {
-    // Çoklu kombinasyon belleği aşarsa yalnızca en son kaydı tutmayı dene
     try {
       localStorage.setItem(HISTORY_KEY, JSON.stringify(HISTORY.slice(0, 1)));
     } catch {}
@@ -756,17 +802,30 @@ function cleanSeries(rawArr, fallbackMin) {
 function calcMetrics(yTrue, yPred, naiveMae, q10 = null, q90 = null) {
   const n = yTrue.length;
   let sumAbs = 0, sumSq = 0, sumMape = 0, sumSmape = 0, sumBias = 0;
+  let mapeValidCount = 0;
+  let zeroSkipped = 0;
+
   for (let i = 0; i < n; i++) {
     const diff = yPred[i] - yTrue[i];
     sumBias += diff;
     sumAbs += Math.abs(diff);
     sumSq += diff * diff;
-    sumMape += Math.abs(diff) / Math.max(Math.abs(yTrue[i]), 1e-6);
-    sumSmape += (2 * Math.abs(diff)) / Math.max(Math.abs(yTrue[i]) + Math.abs(yPred[i]), 1e-6);
+
+    // Sıfır kesinti saatlerinde MAPE patlamasını önlemek için 0 değerleri hariç tut
+    if (Math.abs(yTrue[i]) > 1e-6) {
+      sumMape += Math.abs(diff) / Math.abs(yTrue[i]);
+      mapeValidCount++;
+    } else {
+      zeroSkipped++;
+    }
+
+    const smapeDenom = Math.abs(yTrue[i]) + Math.abs(yPred[i]);
+    sumSmape += smapeDenom > 1e-6 ? (2 * Math.abs(diff)) / smapeDenom : 0;
   }
+
   const mae = sumAbs / n;
   const rmse = Math.sqrt(sumSq / n);
-  const mape = (sumMape / n) * 100;
+  const mape = mapeValidCount > 0 ? (sumMape / mapeValidCount) * 100 : null;
   const smape = (sumSmape / n) * 100;
   const mbe = sumBias / n;
 
@@ -792,25 +851,37 @@ function calcMetrics(yTrue, yPred, naiveMae, q10 = null, q90 = null) {
   return {
     MAE: Number(mae.toFixed(2)),
     RMSE: Number(rmse.toFixed(2)),
-    MAPE: Number(mape.toFixed(2)),
+    MAPE: mape !== null ? Number(mape.toFixed(2)) : null,
     sMAPE: Number(smape.toFixed(2)),
     R2: r2 !== null ? Number(r2.toFixed(4)) : null,
     MBE: Number(mbe.toFixed(2)),
     MASE: mase !== null ? Number(mase.toFixed(3)) : null,
     PLE: Number(ple.toFixed(2)),
     PICP: picp !== null ? Number(picp.toFixed(1)) : null,
+    _zeroSkipped: zeroSkipped,
   };
 }
 
-function calcCompositeScore(modelMetrics, naiveMetrics) {
-  const safeRatio = (a, b) => {
-    if (b > 1e-6) return a / b;
-    return a <= 1e-6 ? 1.0 : 99.0;
+function calcCompositeScore(modelMetrics, naiveMetrics, fallbackRef = null) {
+  const ratios = [];
+  const pushAxis = (val, ref, fb) => {
+    if (val === null || val === undefined || Number.isNaN(val)) return;
+    const denom =
+      ref !== null && ref !== undefined && ref > 1e-6
+        ? ref
+        : fb !== null && fb !== undefined && fb > 1e-6
+          ? fb
+          : null;
+    if (denom !== null) ratios.push(val / denom);
+    else ratios.push(val <= 1e-6 ? 1.0 : 99.0);
   };
-  const rMape = safeRatio(modelMetrics.MAPE, naiveMetrics.MAPE);
-  const rRmse = safeRatio(modelMetrics.RMSE, naiveMetrics.RMSE);
-  const rMae = safeRatio(modelMetrics.MAE, naiveMetrics.MAE);
-  return Number(((rMape + rRmse + rMae) / 3).toFixed(3));
+
+  pushAxis(modelMetrics.MAPE, naiveMetrics.MAPE, fallbackRef?.MAPE);
+  pushAxis(modelMetrics.RMSE, naiveMetrics.RMSE, fallbackRef?.RMSE);
+  pushAxis(modelMetrics.MAE, naiveMetrics.MAE, fallbackRef?.MAE);
+
+  if (!ratios.length) return 1.0;
+  return Number((ratios.reduce((a, b) => a + b, 0) / ratios.length).toFixed(3));
 }
 
 function formatNowTR() {
@@ -873,7 +944,6 @@ function predictAllCombinations(rawSeries, sourceText, modeTag, options = {}) {
     );
   }
 
-  // Zaman etiketleri
   const buildLabels = (horizon) => {
     if (options.lastDateIso && !Number.isNaN(Date.parse(options.lastDateIso))) {
       const baseMs = Date.parse(options.lastDateIso);
@@ -905,7 +975,6 @@ function predictAllCombinations(rawSeries, sourceText, modeTag, options = {}) {
       throw new Error(`Seçilen ${inputLen} saatlik girdi penceresi için en az ${inputLen} satır veri bulunmalıdır (Mevcut: ${arr.length}).`);
     }
 
-    // Aşırı Öğrenme / Genelleme Farkı Analizi
     const overfitNotes = [];
     for (const key of selectedModels) {
       const bm = winBundle.benchmarks?.[key];
@@ -919,7 +988,6 @@ function predictAllCombinations(rawSeries, sourceText, modeTag, options = {}) {
       allOverfitSummary.push({ inputLen, notes: overfitNotes });
     }
 
-    // 24 saatlik tam ileri tahmin (her pencere için tek seferde hesaplanır, ufuklara göre dilimlenir)
     const rawIn = arr.slice(-inputLen);
     const fullPreds = {};
     let fullQ10 = null, fullQ50 = null, fullQ90 = null;
@@ -936,7 +1004,6 @@ function predictAllCombinations(rawSeries, sourceText, modeTag, options = {}) {
       }
     }
 
-    // Canlı doğrulama (backtest) — 24 saatlik tam çıkış bir kez hesaplanır, ufuklara göre ölçülür
     let fullBtPreds = null;
     let fullBtQ10 = null, fullBtQ90 = null;
     let fullBtTrue = null;
@@ -975,23 +1042,35 @@ function predictAllCombinations(rawSeries, sourceText, modeTag, options = {}) {
 
       let liveMetrics = null;
       let compositeScores = null;
+      let btZeroSkipped = 0;
 
       if (fullBtPreds) {
         const btTrueH = fullBtTrue.slice(0, horizon);
         const btNaiveH = fullBtNaive.slice(0, horizon);
         const naiveMae = btTrueH.reduce((acc, v, i) => acc + Math.abs(v - btNaiveH[i]), 0) / horizon;
         const naiveMetrics = calcMetrics(btTrueH, btNaiveH, naiveMae);
+        btZeroSkipped = naiveMetrics._zeroSkipped || 0;
 
         liveMetrics = {};
         compositeScores = {};
 
         for (const key of selectedModels) {
-          const m =
+          liveMetrics[key] =
             key === "cnn_lstm"
               ? calcMetrics(btTrueH, fullBtPreds[key].slice(0, horizon), naiveMae, fullBtQ10.slice(0, horizon), fullBtQ90.slice(0, horizon))
               : calcMetrics(btTrueH, fullBtPreds[key].slice(0, horizon), naiveMae);
-          liveMetrics[key] = m;
-          compositeScores[key] = calcCompositeScore(m, naiveMetrics);
+        }
+
+        const vals = Object.values(liveMetrics);
+        const validMapes = vals.map((x) => x.MAPE).filter((v) => v !== null && !Number.isNaN(v));
+        const fallbackRef = {
+          MAPE: validMapes.length ? validMapes.reduce((s, x) => s + x, 0) / validMapes.length : null,
+          RMSE: vals.reduce((s, x) => s + x.RMSE, 0) / vals.length,
+          MAE: vals.reduce((s, x) => s + x.MAE, 0) / vals.length,
+        };
+
+        for (const key of selectedModels) {
+          compositeScores[key] = calcCompositeScore(liveMetrics[key], naiveMetrics, fallbackRef);
         }
       }
 
@@ -1007,6 +1086,7 @@ function predictAllCombinations(rawSeries, sourceText, modeTag, options = {}) {
         q90,
         liveMetrics,
         compositeScores,
+        btZeroSkipped,
         overfitNotes,
       };
     }
@@ -1021,7 +1101,9 @@ function predictAllCombinations(rawSeries, sourceText, modeTag, options = {}) {
     source: sourceText,
     unit,
     elapsedMs,
+    nanCount,
     zeroCount,
+    totalInputRows: arr.length,
     selectedModels,
     selectedMetrics,
     inputWindows,
@@ -1069,12 +1151,13 @@ function getTopModelsByComposite(view, count = 3) {
 }
 
 // ---------------------------------------------------------
-// 5. GRAFİK ÇİZİMİ (SADECE GERÇEKLEŞEN DÜZELTMESİ + EN İYİ 3)
+// 5. GRAFİK ÇİZİMİ (TEMA UYUMLU, DİNAMİK BAŞLIK, TR HOVER, ÇAKIŞMASIZ EKSEN)
 // ---------------------------------------------------------
-function formatTickLabel(lbl) {
+function formatTickLabel(lbl, dark = false) {
+  const subColor = dark ? "#94a3b8" : "#64748b";
   const parts = lbl.split(" ");
   if (parts.length === 2) {
-    return `<b>${parts[1]}</b><br><span style="color:#64748b;font-size:10px">${parts[0]}</span>`;
+    return `<b>${parts[1]}</b><br><span style="color:${subColor};font-size:10px">${parts[0]}</span>`;
   }
   return `<b>${lbl}</b>`;
 }
@@ -1095,13 +1178,22 @@ function setupChartFilter(view, preserveSelection = false) {
   const selectedModels = LAST_RUN.selectedModels;
 
   if (selectedModels.length <= 1) {
+    CHART_FILTER_MODE = "all";
     bar.classList.add("hidden");
     return;
   }
 
-  const prevChecked = preserveSelection ? new Set(getVisibleChartModels()) : new Set(selectedModels);
-  bar.classList.remove("hidden");
+  let prevChecked;
+  if (!preserveSelection) {
+    CHART_FILTER_MODE = "all";
+    prevChecked = new Set(selectedModels);
+  } else if (CHART_FILTER_MODE === "top3" && view.compositeScores && selectedModels.length > 3) {
+    prevChecked = new Set(getTopModelsByComposite(view, 3));
+  } else {
+    prevChecked = new Set(getVisibleChartModels());
+  }
 
+  bar.classList.remove("hidden");
   const showTop3Btn = Boolean(view.compositeScores && selectedModels.length > 3);
 
   menu.innerHTML =
@@ -1113,23 +1205,34 @@ function setupChartFilter(view, preserveSelection = false) {
     selectedModels
       .map(
         (k) =>
-          `<label class="dd-item"><input type="checkbox" value="${k}" ${prevChecked.has(k) ? "checked" : ""} /> ${MODEL_META[k].name}</label>`
+          `<label class="dd-item"><input type="checkbox" value="${k}" ${prevChecked.has(k) ? "checked" : ""} /> <span class="model-dot" style="background:${MODEL_META[k].color};margin-right:2px;"></span> ${MODEL_META[k].name}</label>`
       )
       .join("");
 
-  const updateChartFromFilter = () => {
+  const updateChartFromFilter = (explicitMode = null) => {
     const checked = getVisibleChartModels();
     const activeView = getActiveView();
     if (!activeView) return;
 
+    const top3 = getTopModelsByComposite(activeView, 3);
+    const isTop3 = showTop3Btn && checked.length === 3 && top3.every((k) => checked.includes(k));
+
+    if (explicitMode) {
+      CHART_FILTER_MODE = explicitMode;
+    } else if (checked.length === selectedModels.length) {
+      CHART_FILTER_MODE = "all";
+    } else if (isTop3) {
+      CHART_FILTER_MODE = "top3";
+    } else {
+      CHART_FILTER_MODE = "custom";
+    }
+
     if (checked.length === selectedModels.length) txt.textContent = `Tümü (${checked.length} Model)`;
     else if (checked.length === 0) txt.textContent = "Sadece Gerçekleşen";
+    else if (isTop3) txt.textContent = "En İyi 3 Model (Bileşik Skor)";
     else if (checked.length <= 2) txt.textContent = checked.map((k) => MODEL_META[k].name).join(", ");
-    else {
-      const top3 = getTopModelsByComposite(activeView, 3);
-      const isTop3 = showTop3Btn && checked.length === 3 && top3.every((k) => checked.includes(k));
-      txt.textContent = isTop3 ? "En İyi 3 Model (Bileşik Skor)" : `${checked.length} / ${selectedModels.length} model seçili`;
-    }
+    else txt.textContent = `${checked.length} / ${selectedModels.length} model seçili`;
+
     drawChart(activeView, checked);
   };
 
@@ -1141,18 +1244,18 @@ function setupChartFilter(view, preserveSelection = false) {
     dd.classList.toggle("open");
   };
 
-  menu.querySelectorAll("input[type='checkbox']").forEach((cb) => cb.addEventListener("change", updateChartFromFilter));
+  menu.querySelectorAll("input[type='checkbox']").forEach((cb) => cb.addEventListener("change", () => updateChartFromFilter(null)));
 
   document.getElementById("btn-chart-all").onclick = (e) => {
     e.stopPropagation();
     menu.querySelectorAll("input[type='checkbox']").forEach((cb) => (cb.checked = true));
-    updateChartFromFilter();
+    updateChartFromFilter("all");
   };
 
   document.getElementById("btn-chart-none").onclick = (e) => {
     e.stopPropagation();
     menu.querySelectorAll("input[type='checkbox']").forEach((cb) => (cb.checked = false));
-    updateChartFromFilter();
+    updateChartFromFilter("custom");
   };
 
   const top3Btn = document.getElementById("btn-chart-top3");
@@ -1162,14 +1265,15 @@ function setupChartFilter(view, preserveSelection = false) {
       const activeView = getActiveView();
       const top3 = new Set(getTopModelsByComposite(activeView, 3));
       menu.querySelectorAll("input[type='checkbox']").forEach((cb) => (cb.checked = top3.has(cb.value)));
-      updateChartFromFilter();
+      updateChartFromFilter("top3");
     };
   }
 
-  updateChartFromFilter();
+  updateChartFromFilter(CHART_FILTER_MODE);
 }
 
-function buildChartSpec(view, visibleModels, isMobile) {
+function buildChartSpec(view, visibleModels, isMobile, forceLight = false) {
+  const dark = forceLight ? false : isDarkTheme();
   const unit = LAST_RUN.unit;
   const modelsToDraw = visibleModels !== null ? visibleModels : LAST_RUN.selectedModels;
   const hasForecast = modelsToDraw.length > 0;
@@ -1186,9 +1290,13 @@ function buildChartSpec(view, visibleModels, isMobile) {
   for (let i = 0; i < totalLen; i += step) tickIndices.push(i);
 
   if (hasForecast) {
-    tickIndices = tickIndices.filter((i) => Math.abs(i - 23) >= minGap && Math.abs(i - (totalLen - 1)) >= 2);
+    // 23. indeks (ayrım çizgisi) ve kısa ufuk (1s-3s) çakışma koruması
+    const includeEnd = view.horizon >= (isMobile ? 4 : 3);
+    tickIndices = tickIndices.filter(
+      (i) => Math.abs(i - 23) >= minGap && (!includeEnd || Math.abs(i - (totalLen - 1)) >= 2)
+    );
     tickIndices.push(23);
-    if (!isMobile || view.horizon > 3) tickIndices.push(totalLen - 1);
+    if (includeEnd) tickIndices.push(totalLen - 1);
   } else {
     tickIndices = tickIndices.filter((i) => Math.abs(i - (totalLen - 1)) >= minGap);
     tickIndices.push(totalLen - 1);
@@ -1196,15 +1304,24 @@ function buildChartSpec(view, visibleModels, isMobile) {
   tickIndices = [...new Set(tickIndices)].sort((a, b) => a - b);
 
   const tickVals = tickIndices.map((i) => allLabels[i]);
-  const tickText = tickVals.map(formatTickLabel);
+  const tickText = tickVals.map((lbl) => formatTickLabel(lbl, dark));
+
+  const histColor = dark ? "#60a5fa" : "#1d4ed8";
+  const forecastTitleColor = dark ? "#f87171" : "#dc2626";
+  const textColor = dark ? "#e2e8f0" : "#1e293b";
+  const gridColor = dark ? "#1e293b" : "#eef2f6";
+  const yGridColor = dark ? "#263244" : "#e2e8f0";
+  const bgColor = dark ? "#111827" : "#ffffff";
 
   const traces = [
     {
       x: view.histLabels,
       y: view.histValues,
+      text: view.histValues.map((v) => fmtTR(v, 2)),
+      hovertemplate: `%{fullData.name}: <b>%{text} ${unit}</b><extra></extra>`,
       mode: "lines+markers",
       name: "Gerçekleşen (Son 24s)",
-      line: { color: "#1d4ed8", width: 2.3 },
+      line: { color: histColor, width: 2.3 },
       marker: { size: isMobile ? 3 : 4 },
     },
   ];
@@ -1217,7 +1334,7 @@ function buildChartSpec(view, visibleModels, isMobile) {
         y: view.q10,
         mode: "lines",
         fill: "tonexty",
-        fillcolor: "rgba(245, 158, 11, 0.22)",
+        fillcolor: dark ? "rgba(245, 158, 11, 0.20)" : "rgba(245, 158, 11, 0.22)",
         line: { width: 0 },
         name: "%80 Güven Koridoru",
         hoverinfo: "skip",
@@ -1227,9 +1344,12 @@ function buildChartSpec(view, visibleModels, isMobile) {
 
   for (const key of modelsToDraw) {
     const meta = MODEL_META[key];
+    const ySeries = [lastHistY, ...view.predictions[key]];
     traces.push({
       x: [lastHistX, ...view.predLabels],
-      y: [lastHistY, ...view.predictions[key]],
+      y: ySeries,
+      text: ySeries.map((v) => fmtTR(v, 2)),
+      hovertemplate: `%{fullData.name}: <b>%{text} ${unit}</b><extra></extra>`,
       mode: "lines+markers",
       name: meta.name,
       line: { color: meta.color, width: modelsToDraw.length <= 3 ? 2.4 : 2.0, dash: meta.dash },
@@ -1246,32 +1366,36 @@ function buildChartSpec(view, visibleModels, isMobile) {
           y0: 0,
           y1: 1,
           yref: "paper",
-          line: { color: "#64748b", width: 1.5, dash: "dot" },
+          line: { color: dark ? "#94a3b8" : "#64748b", width: 1.5, dash: "dot" },
         },
       ]
     : [];
+
+  // Kesikli çizgi konumuna göre başlıkların dinamik hizalanması (kısa ufukta taşma önlenir)
+  const splitRatio = 23 / Math.max(totalLen - 1, 1);
+  const shortHorizonLayout = splitRatio >= 0.72;
 
   const annotations = hasForecast
     ? [
         {
           xref: "paper",
           yref: "paper",
-          x: isMobile ? 0.02 : 0.22,
+          x: isMobile ? 0.02 : Math.max(0.18, splitRatio / 2),
           xanchor: isMobile ? "left" : "center",
           y: 1.08,
           text: isMobile ? "← Gerçek (24s)" : "← Gerçekleşen (Son 24s)",
           showarrow: false,
-          font: { size: isMobile ? 10 : 12, color: "#1d4ed8" },
+          font: { size: isMobile ? 10 : 12, color: histColor },
         },
         {
           xref: "paper",
           yref: "paper",
-          x: isMobile ? 0.98 : 0.78,
-          xanchor: isMobile ? "right" : "center",
+          x: isMobile || shortHorizonLayout ? 1.0 : (splitRatio + 1) / 2,
+          xanchor: isMobile || shortHorizonLayout ? "right" : "center",
           y: 1.08,
-          text: isMobile ? `Tahmin (${view.horizon}s) →` : `Tahmin (Gelecek ${view.horizon}s) →`,
+          text: isMobile || shortHorizonLayout ? `Tahmin (${view.horizon}s) →` : `Tahmin (Gelecek ${view.horizon}s) →`,
           showarrow: false,
-          font: { size: isMobile ? 10 : 12, color: "#dc2626" },
+          font: { size: isMobile ? 10 : 12, color: forecastTitleColor },
         },
       ]
     : [
@@ -1283,20 +1407,25 @@ function buildChartSpec(view, visibleModels, isMobile) {
           y: 1.08,
           text: "Gerçekleşen Tüketim Profili (Son 24 Saat)",
           showarrow: false,
-          font: { size: isMobile ? 10.5 : 12, color: "#1d4ed8" },
+          font: { size: isMobile ? 10.5 : 12, color: histColor },
         },
       ];
 
   const layout = {
-    margin: { t: 36, r: isMobile ? 10 : 20, b: isMobile ? 108 : 90, l: isMobile ? 46 : 64 },
+    margin: { t: 38, r: isMobile ? 10 : 20, b: isMobile ? 112 : 94, l: isMobile ? 46 : 66 },
     hovermode: isMobile ? "closest" : "x unified",
+    hoverlabel: {
+      bgcolor: dark ? "#1e293b" : "#ffffff",
+      bordercolor: dark ? "#475569" : "#cbd5e1",
+      font: { color: textColor, size: 11.5, family: "Inter, Segoe UI, sans-serif" },
+    },
     dragmode: false,
     legend: {
       orientation: "h",
       x: 0.5,
       xanchor: "center",
       y: isMobile ? -0.38 : -0.28,
-      font: { size: isMobile ? 9.5 : 11 },
+      font: { size: isMobile ? 9.5 : 11, color: textColor },
     },
     xaxis: {
       type: "category",
@@ -1307,19 +1436,19 @@ function buildChartSpec(view, visibleModels, isMobile) {
       ticktext: tickText,
       tickangle: 0,
       fixedrange: true,
-      tickfont: { size: isMobile ? 10 : 11, color: "#1e293b" },
-      gridcolor: "#eef2f6",
+      tickfont: { size: isMobile ? 10 : 11, color: textColor },
+      gridcolor: gridColor,
     },
     yaxis: {
-      title: isMobile ? "" : `Tüketim (${unit})`,
+      title: isMobile ? "" : { text: `Tüketim (${unit})`, font: { color: textColor, size: 12 } },
       fixedrange: true,
-      tickfont: { size: isMobile ? 10 : 11 },
-      gridcolor: "#e2e8f0",
+      tickfont: { size: isMobile ? 10 : 11, color: textColor },
+      gridcolor: yGridColor,
     },
     shapes,
     annotations,
-    paper_bgcolor: "#ffffff",
-    plot_bgcolor: "#ffffff",
+    paper_bgcolor: bgColor,
+    plot_bgcolor: bgColor,
   };
 
   return { traces, layout };
@@ -1327,18 +1456,39 @@ function buildChartSpec(view, visibleModels, isMobile) {
 
 function drawChart(view, visibleModels = null) {
   const isMobile = window.innerWidth < 640;
-  const { traces, layout } = buildChartSpec(view, visibleModels, isMobile);
+  const { traces, layout } = buildChartSpec(view, visibleModels, isMobile, false);
   Plotly.newPlot("chart", traces, layout, { responsive: true, displayModeBar: false, scrollZoom: false });
 }
 
 // ---------------------------------------------------------
-// 6. SONUÇLARI, MATRİSİ VE TABLOLARI RENDER ETME
+// 6. SONUÇLARI, TEKİL ODAK MODUNU, MATRİSİ VE TABLOLARI RENDER ETME
 // ---------------------------------------------------------
+function updateFocusControls(run) {
+  const totalCombos = run.inputWindows.length * run.horizons.length;
+  const badge = document.getElementById("view-count-badge");
+  const backBtn = document.getElementById("btn-exit-focus");
+
+  if (totalCombos <= 1) {
+    badge.classList.add("hidden");
+    backBtn.classList.add("hidden");
+    return;
+  }
+
+  if (SINGLE_FOCUS_MODE) {
+    badge.classList.add("hidden");
+    backBtn.classList.remove("hidden");
+  } else {
+    badge.textContent = `${totalCombos} Kombinasyon Hazır`;
+    badge.classList.remove("hidden");
+    backBtn.classList.add("hidden");
+  }
+}
+
 function setupViewSwitcher(run) {
   const bar = document.getElementById("view-switcher-bar");
   const wSel = document.getElementById("view-window-select");
   const hSel = document.getElementById("view-horizon-select");
-  const badge = document.getElementById("view-count-badge");
+  const backBtn = document.getElementById("btn-exit-focus");
 
   const totalCombos = run.inputWindows.length * run.horizons.length;
   if (totalCombos <= 1) {
@@ -1353,14 +1503,22 @@ function setupViewSwitcher(run) {
   hSel.innerHTML = run.horizons
     .map((h) => `<option value="${h}" ${h === run.activeHorizon ? "selected" : ""}>${h} Saat</option>`)
     .join("");
-  badge.textContent = `${totalCombos} Kombinasyon Hazır`;
 
+  updateFocusControls(run);
+
+  // Üst seçiciden değiştirildiğinde tekil odak görünümüne geç (matrisi gizle, geri dön butonunu göster)
   wSel.onchange = () => {
     LAST_RUN.activeInput = Number(wSel.value);
+    SINGLE_FOCUS_MODE = true;
     renderActiveView(true);
   };
   hSel.onchange = () => {
     LAST_RUN.activeHorizon = Number(hSel.value);
+    SINGLE_FOCUS_MODE = true;
+    renderActiveView(true);
+  };
+  backBtn.onclick = () => {
+    SINGLE_FOCUS_MODE = false;
     renderActiveView(true);
   };
 }
@@ -1368,9 +1526,9 @@ function setupViewSwitcher(run) {
 function renderCrossMatrix(run) {
   const sec = document.getElementById("matrix-section");
   const totalCombos = run.inputWindows.length * run.horizons.length;
-
   const hasAnyMetrics = Object.values(run.views).some((v) => v.compositeScores);
-  if (totalCombos <= 1 || !hasAnyMetrics) {
+
+  if (SINGLE_FOCUS_MODE || totalCombos <= 1 || !hasAnyMetrics) {
     sec.classList.add("hidden");
     return;
   }
@@ -1391,10 +1549,11 @@ function renderCrossMatrix(run) {
           const bestKey = getTopModelsByComposite(v, 1)[0];
           const score = v.compositeScores[bestKey];
           const mape = v.liveMetrics[bestKey]?.MAPE;
+          const mapeTxt = mape !== null && mape !== undefined ? `%${fmtTR(mape, 2)}` : "—";
           return `
             <td class="matrix-cell ${isActive}" data-w="${w}" data-h="${h}">
               <div class="mc-name">${MODEL_META[bestKey].name}</div>
-              <div class="mc-sub">Skor: <strong>${fmtTR(score, 2)}</strong> · MAPE: %${fmtTR(mape, 2)}</div>
+              <div class="mc-sub">Skor: <strong>${fmtTR(score, 2)}</strong> · MAPE: ${mapeTxt}</div>
             </td>`;
         })
         .join("");
@@ -1417,14 +1576,28 @@ function renderCrossMatrix(run) {
 
 function renderMetricsTable(view) {
   const mSec = document.getElementById("metrics-section");
+  const missingNote = document.getElementById("metrics-missing-note");
   const selectedMetrics = LAST_RUN.selectedMetrics;
 
-  if (!view.liveMetrics || !selectedMetrics.length) {
+  if (!selectedMetrics.length) {
     mSec.classList.add("hidden");
+    missingNote.className = "alert";
+    missingNote.innerHTML = "";
     return;
   }
 
+  if (!view.liveMetrics) {
+    mSec.classList.add("hidden");
+    missingNote.className = "alert info";
+    missingNote.innerHTML =
+      `ℹ️ <strong>Canlı Doğrulama Bilgisi:</strong> ${view.inputLen} saatlik girdi penceresi için canlı hata ölçütlerinin hesaplanabilmesi adına dosyada en az <strong>${view.inputLen + 24} saatlik</strong> veri bulunmalıdır (seçilen pencereye ek +24 saat). İleriye dönük tahminler aşağıda üretilmiştir.`;
+    return;
+  }
+
+  missingNote.className = "alert";
+  missingNote.innerHTML = "";
   mSec.classList.remove("hidden");
+
   const sortMode = document.getElementById("metrics-sort-select").value;
   const showCompCol = sortMode === "composite_asc" || sortMode === "composite_desc";
   const sortedModels = getSortedModels(view, sortMode);
@@ -1442,6 +1615,7 @@ function renderMetricsTable(view) {
         sortMode === "composite_asc" && sortedModels.length > 3 && idx < 3
           ? `<span class="rank-badge">${idx + 1}.</span>`
           : "";
+      const dotHtml = `<span class="model-dot" style="background:${MODEL_META[key].color}"></span>`;
 
       const cells = selectedMetrics
         .map((m) => {
@@ -1457,7 +1631,7 @@ function renderMetricsTable(view) {
         .join("");
 
       const compCell = showCompCol ? `<td><strong>${fmtTR(view.compositeScores[key], 2)}</strong></td>` : "";
-      return `<tr><td>${rankHtml}<strong>${MODEL_META[key].name}</strong></td>${cells}${compCell}</tr>`;
+      return `<tr><td>${rankHtml}${dotHtml}<strong>${MODEL_META[key].name}</strong></td>${cells}${compCell}</tr>`;
     })
     .join("");
 }
@@ -1466,6 +1640,8 @@ function renderActiveView(preserveChartSelection = false) {
   const run = LAST_RUN;
   const view = getActiveView();
   if (!run || !view) return;
+
+  updateFocusControls(run);
 
   document.getElementById("res-title").textContent =
     `Girdi: ${view.inputLen}s → ${view.horizon} Saatlik Çoklu Yük Tahmini (${run.unit})`;
@@ -1482,17 +1658,24 @@ function renderActiveView(preserveChartSelection = false) {
     overfitEl.innerHTML = "";
   }
 
-  // Diğer Veri / Sistem Uyarıları
+  // Veri / Sistem / Sıfır MAPE Uyarıları
+  const combinedWarnings = [...(run.globalWarnings || [])];
+  if (view.btZeroSkipped && view.btZeroSkipped > 0) {
+    combinedWarnings.push(
+      `<strong>MAPE Sıfır Kesinti Koruması:</strong> Canlı doğrulama penceresinde ${view.btZeroSkipped} adet 0 ${run.unit} kesinti saati bulunduğu için MAPE hesabı yalnızca sıfırdan büyük saatler üzerinden yapılmıştır.`
+    );
+  }
+
   const warnBox = document.getElementById("warn-box");
-  if (run.globalWarnings && run.globalWarnings.length > 0) {
+  if (combinedWarnings.length > 0) {
     warnBox.className = "alert warn";
-    warnBox.innerHTML = run.globalWarnings.map((w) => `• ${w}`).join("<br>");
+    warnBox.innerHTML = combinedWarnings.map((w) => `• ${w}`).join("<br>");
   } else {
     warnBox.className = "alert";
     warnBox.innerHTML = "";
   }
 
-  // KPI Kartları (Bileşik skorda 1. olan veya ilk seçili model referans alınır)
+  // KPI Kartları
   const primaryKey = view.compositeScores ? getTopModelsByComposite(view, 1)[0] : run.selectedModels[0];
   const primaryPts = view.predictions[primaryKey];
   const maxVal = Math.max(...primaryPts);
@@ -1505,15 +1688,22 @@ function renderActiveView(preserveChartSelection = false) {
   document.getElementById("kpi-min-hr").textContent = `Saat: ${view.predLabels[primaryPts.indexOf(minVal)]}`;
   document.getElementById("kpi-mean").textContent = `${fmtTR(meanVal, 2)} ${run.unit}`;
   document.getElementById("kpi-band").textContent = view.q10
-    ? `Ort. %80 Bant: ±${fmtTR(view.q90.reduce((a, v, i) => a + (v - view.q10[i]), 0) / (2 * view.q90.length), 2)}`
+    ? `1D-CNN+LSTM %80 Bant: ±${fmtTR(view.q90.reduce((a, v, i) => a + (v - view.q10[i]), 0) / (2 * view.q90.length), 2)}`
     : `${run.selectedModels.length} Yöntem Kıyaslandı`;
-  document.getElementById("kpi-zero").textContent = run.zeroCount === 0 ? "Temiz (0)" : `${run.zeroCount} Anomali`;
+
+  const nanCnt = run.nanCount || 0;
+  const zeroCnt = run.zeroCount || 0;
+  const qualityParts = [];
+  if (nanCnt > 0) qualityParts.push(`${nanCnt} Eksik`);
+  if (zeroCnt > 0) qualityParts.push(`${zeroCnt} Sıfır`);
+  document.getElementById("kpi-zero").textContent = qualityParts.length ? qualityParts.join(" · ") : "Temiz (0)";
   document.getElementById("kpi-time").textContent = `Hesaplama: ${run.elapsedMs} ms`;
 
   // Grafik
   if (run.selectedModels.length > 1) {
     setupChartFilter(view, preserveChartSelection);
   } else {
+    CHART_FILTER_MODE = "all";
     document.getElementById("chart-filter-bar").classList.add("hidden");
     drawChart(view, run.selectedModels);
   }
@@ -1539,6 +1729,8 @@ function renderActiveView(preserveChartSelection = false) {
 
 function renderRun(run, saveToHistory = true) {
   LAST_RUN = run;
+  SINGLE_FOCUS_MODE = false;
+  CHART_FILTER_MODE = "all";
   if (saveToHistory) addToHistory(run);
 
   document.getElementById("results-card").classList.remove("hidden");
@@ -1546,7 +1738,6 @@ function renderRun(run, saveToHistory = true) {
   renderActiveView(false);
   document.getElementById("results-card").scrollIntoView({ behavior: "smooth" });
 
-  // Her hesaplamada yalnızca 1 kez aşırı öğrenme onay penceresini göster
   if (saveToHistory && run.allOverfitSummary && run.allOverfitSummary.length > 0 && !run.overfitModalShown) {
     run.overfitModalShown = true;
     const listHtml = run.allOverfitSummary
@@ -1571,7 +1762,7 @@ window.addEventListener("resize", () => {
 });
 
 // ---------------------------------------------------------
-// 7. DOSYA OKUMA, DEMO VE TEKİL / TOPLU DIŞA AKTARMA (CSV & ZIP)
+// 7. DOSYA OKUMA (BOŞ SATIR KIRPMA), DEMO VE EXCEL (.XLSX) / ZIP DIŞA AKTARMA
 // ---------------------------------------------------------
 function parseTurkishNumber(val) {
   if (typeof val === "number") return Number.isFinite(val) ? val : NaN;
@@ -1599,12 +1790,14 @@ async function parseUploadedFileRaw(file) {
     rows = lines.map((line) => line.split(sep).map((cell) => cell.replace(/^"|"$/g, "").trim()));
   }
 
-  const header = rows[0].map((c) => String(c || "").toLowerCase());
+  if (!rows.length) throw new Error("Dosya boş görünüyor.");
+
+  const header = (rows[0] || []).map((c) => String(c || "").toLowerCase());
   const dataRows = header.some((h) => Number.isNaN(parseTurkishNumber(h))) ? rows.slice(1) : rows;
-  const colCount = Math.max(...dataRows.slice(0, 20).map((r) => r.length));
+  const colCount = Math.max(0, ...dataRows.slice(0, 30).map((r) => (Array.isArray(r) ? r.length : 0)));
   const keywords = ["tüketim", "tuketim", "consumption", "aktif", "güç", "guc", "load", "mw", "kw", "yuk", "yük", "deger", "değer", "value"];
   const targetCol = header.findIndex((h) => keywords.some((k) => h.includes(k)));
-  const extractCol = (ci) => dataRows.map((r) => parseTurkishNumber(r[ci]));
+  const extractCol = (ci) => dataRows.map((r) => (Array.isArray(r) ? parseTurkishNumber(r[ci]) : NaN));
 
   let bestSeries = [];
   if (targetCol >= 0) {
@@ -1622,7 +1815,18 @@ async function parseUploadedFileRaw(file) {
       }
     }
   }
-  return bestSeries;
+
+  // Baştaki ve sondaki tüm boş (NaN) satırları kırp; yalnızca ara eksikleri koru
+  let firstValid = -1;
+  let lastValid = -1;
+  for (let i = 0; i < bestSeries.length; i++) {
+    if (!Number.isNaN(bestSeries[i])) {
+      if (firstValid === -1) firstValid = i;
+      lastValid = i;
+    }
+  }
+  if (firstValid === -1) return [];
+  return bestSeries.slice(firstValid, lastValid + 1);
 }
 
 function showError(msg) {
@@ -1646,7 +1850,10 @@ function makeDemoSeries(baseMs = Date.now(), length = 744) {
     const daily = -Math.cos((2 * Math.PI * (h - 4)) / 24);
     const evening = 1400 * Math.exp(-Math.pow((h - 19) / 2.6, 2));
     const weekend = dayOfWeek === 0 || dayOfWeek === 6 ? -3200 : 0;
-    const val = 40000 + 7000 * daily + evening + weekend;
+    const multiDayDrift = 1800 * Math.sin((2 * Math.PI * t) / 271);
+    const pseudoNoise = (Math.sin(t * 12.9898 + 78.233) * 43758.5453) % 1;
+    const hourlyVar = 800 * (pseudoNoise - (pseudoNoise >= 0 ? 0.5 : -0.5));
+    const val = 40000 + 7000 * daily + evening + weekend + multiDayDrift + hourlyVar;
     out.push(Number(val.toFixed(2)));
   }
   return out;
@@ -1661,43 +1868,125 @@ function triggerDownloadBlob(blob, filename) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-function triggerDownloadCsv(content, filename) {
-  const blob = new Blob(["\uFEFF" + content], { type: "text/csv;charset=utf-8;" });
-  triggerDownloadBlob(blob, filename);
+function fitSheetColumns(aoa) {
+  if (!aoa.length) return [];
+  const colCount = aoa[0].length;
+  const widths = [];
+  for (let c = 0; c < colCount; c++) {
+    let maxLen = 10;
+    for (let r = 0; r < aoa.length; r++) {
+      const cell = aoa[r][c];
+      const len = cell !== null && cell !== undefined ? String(cell).length : 0;
+      if (len > maxLen) maxLen = len;
+    }
+    widths.push({ wch: Math.min(maxLen + 3, 28) });
+  }
+  return widths;
 }
 
-function downloadSingleViewCsv(view) {
+function appendSheetAoa(wb, name, aoa) {
+  const ws = XLSX.utils.aoa_to_sheet(aoa);
+  ws["!cols"] = fitSheetColumns(aoa);
+  XLSX.utils.book_append_sheet(wb, ws, name.slice(0, 31));
+}
+
+function downloadSingleViewXlsx(view) {
   const run = LAST_RUN;
-  const headers = ["Saat", ...run.selectedModels.map((k) => `${MODEL_META[k].name} (${run.unit})`)];
-  if (view.q10) headers.push(`Alt_q10 (${run.unit})`, `Ust_q90 (${run.unit})`);
-  const lines = [headers.join(",")];
+  const wb = XLSX.utils.book_new();
+
+  // Sekme 1: Saatlik Tahminler
+  const predHeaders = ["Saat", ...run.selectedModels.map((k) => `${MODEL_META[k].name} (${run.unit})`)];
+  if (view.q10) predHeaders.push(`Alt_q10 (${run.unit})`, `Ust_q90 (${run.unit})`);
+  const predRows = [predHeaders];
   view.predLabels.forEach((lbl, i) => {
-    const row = [lbl, ...run.selectedModels.map((k) => view.predictions[k][i])];
-    if (view.q10) row.push(view.q10[i], view.q90[i]);
-    lines.push(row.join(","));
+    const row = [lbl, ...run.selectedModels.map((k) => Number(view.predictions[k][i]))];
+    if (view.q10) row.push(Number(view.q10[i]), Number(view.q90[i]));
+    predRows.push(row);
   });
-  triggerDownloadCsv(lines.join("\n"), `yuk_tahmin_girdi${view.inputLen}s_ufuk${view.horizon}s.csv`);
+  appendSheetAoa(wb, "Saatlik Tahminler", predRows);
+
+  // Sekme 2: Hata Ölçütleri (varsa)
+  if (view.liveMetrics && run.selectedMetrics.length) {
+    const mHeaders = ["Yöntem", ...run.selectedMetrics, "Bileşik Skor (OWA)"];
+    const sortMode = document.getElementById("metrics-sort-select").value;
+    const sortedModels = getSortedModels(view, sortMode);
+    const mRows = [mHeaders];
+    sortedModels.forEach((key) => {
+      const mObj = view.liveMetrics[key];
+      const vals = run.selectedMetrics.map((m) => (mObj[m] !== null && mObj[m] !== undefined ? Number(mObj[m]) : "—"));
+      mRows.push([MODEL_META[key].name, ...vals, Number(view.compositeScores[key])]);
+    });
+    appendSheetAoa(wb, "Hata Olcutleri", mRows);
+  }
+
+  XLSX.writeFile(wb, `yuk_tahmin_girdi${view.inputLen}s_ufuk${view.horizon}s.xlsx`);
 }
 
-function downloadAllViewsCsv() {
+function downloadAllViewsXlsx() {
   const run = LAST_RUN;
+  const wb = XLSX.utils.book_new();
   const anyQ = Object.values(run.views).some((v) => Boolean(v.q10));
-  const headers = ["Girdi_Penceresi", "Tahmin_Ufku", "Saat", ...run.selectedModels.map((k) => `${MODEL_META[k].name} (${run.unit})`)];
-  if (anyQ) headers.push(`Alt_q10 (${run.unit})`, `Ust_q90 (${run.unit})`);
 
-  const lines = [headers.join(",")];
+  // Sekme 1: Tüm Saatlik Tahminler
+  const predHeaders = ["Girdi Penceresi", "Tahmin Ufku", "Saat", ...run.selectedModels.map((k) => `${MODEL_META[k].name} (${run.unit})`)];
+  if (anyQ) predHeaders.push(`Alt_q10 (${run.unit})`, `Ust_q90 (${run.unit})`);
+  const predRows = [predHeaders];
+
   for (const w of run.inputWindows) {
     for (const h of run.horizons) {
       const v = run.views[`${w}_${h}`];
       if (!v) continue;
       v.predLabels.forEach((lbl, i) => {
-        const row = [`${w}s`, `${h}s`, lbl, ...run.selectedModels.map((k) => v.predictions[k][i])];
-        if (anyQ) row.push(v.q10 ? v.q10[i] : "", v.q90 ? v.q90[i] : "");
-        lines.push(row.join(","));
+        const row = [`${w}s`, `${h}s`, lbl, ...run.selectedModels.map((k) => Number(v.predictions[k][i]))];
+        if (anyQ) row.push(v.q10 ? Number(v.q10[i]) : "", v.q90 ? Number(v.q90[i]) : "");
+        predRows.push(row);
       });
     }
   }
-  triggerDownloadCsv(lines.join("\n"), `yuk_tahmin_tum_sonuclar_${run.inputWindows.length}x${run.horizons.length}.csv`);
+  appendSheetAoa(wb, "Saatlik Tahminler", predRows);
+
+  // Sekme 2: Tüm Hata Ölçütleri
+  const hasAnyMetrics = Object.values(run.views).some((v) => v.liveMetrics);
+  if (hasAnyMetrics && run.selectedMetrics.length) {
+    const mHeaders = ["Girdi Penceresi", "Tahmin Ufku", "Yöntem", ...run.selectedMetrics, "Bileşik Skor (OWA)"];
+    const mRows = [mHeaders];
+    for (const w of run.inputWindows) {
+      for (const h of run.horizons) {
+        const v = run.views[`${w}_${h}`];
+        if (!v || !v.liveMetrics) continue;
+        const sorted = getSortedModels(v, "composite_asc");
+        sorted.forEach((key) => {
+          const mObj = v.liveMetrics[key];
+          const vals = run.selectedMetrics.map((m) => (mObj[m] !== null && mObj[m] !== undefined ? Number(mObj[m]) : "—"));
+          mRows.push([`${w}s`, `${h}s`, MODEL_META[key].name, ...vals, Number(v.compositeScores[key])]);
+        });
+      }
+    }
+    appendSheetAoa(wb, "Hata Olcutleri", mRows);
+
+    // Sekme 3: Çapraz Kıyaslama Özeti
+    const matHeaders = ["Girdi Penceresi", ...run.horizons.map((h) => `Ufuk: ${h} Saat`)];
+    const matRows = [matHeaders];
+    for (const w of run.inputWindows) {
+      const row = [`${w} Saat`];
+      for (const h of run.horizons) {
+        const v = run.views[`${w}_${h}`];
+        if (!v || !v.compositeScores) {
+          row.push("Doğrulama yok");
+        } else {
+          const bestKey = getTopModelsByComposite(v, 1)[0];
+          const sc = fmtTR(v.compositeScores[bestKey], 2);
+          const mp = v.liveMetrics[bestKey]?.MAPE;
+          const mpTxt = mp !== null && mp !== undefined ? `%${fmtTR(mp, 2)}` : "—";
+          row.push(`${MODEL_META[bestKey].name} (Skor: ${sc}, MAPE: ${mpTxt})`);
+        }
+      }
+      matRows.push(row);
+    }
+    appendSheetAoa(wb, "Capraz Kiyasma Ozeti", matRows);
+  }
+
+  XLSX.writeFile(wb, `yuk_tahmin_tum_sonuclar_${run.inputWindows.length}x${run.horizons.length}.xlsx`);
 }
 
 async function downloadSingleViewPng(view, mode) {
@@ -1711,7 +2000,8 @@ async function downloadSingleViewPng(view, mode) {
   document.body.appendChild(tempDiv);
 
   try {
-    const { traces, layout } = buildChartSpec(view, visible, isMob);
+    // Rapor/tez çıktısı için PNG her zaman temiz beyaz zeminde üretilir
+    const { traces, layout } = buildChartSpec(view, visible, isMob, true);
     layout.width = width;
     layout.height = height;
     await Plotly.newPlot(tempDiv, traces, layout, { displayModeBar: false, staticPlot: true });
@@ -1738,7 +2028,7 @@ async function downloadAllViewsPngZip(mode) {
   const isMob = mode === "mobile";
   const width = isMob ? 480 : 1280;
   const height = isMob ? 640 : 720;
-  const visible = getVisibleChartModels();
+  const fallbackVisible = getVisibleChartModels();
 
   const combos = [];
   for (const w of run.inputWindows) {
@@ -1767,7 +2057,13 @@ async function downloadAllViewsPngZip(mode) {
       const prog = document.getElementById("zip-progress-text");
       if (prog) prog.textContent = `Grafik hazırlanıyor (${i + 1} / ${combos.length}): Girdi ${v.inputLen}s → Ufuk ${v.horizon}s`;
 
-      const { traces, layout } = buildChartSpec(v, visible, isMob);
+      // "En İyi 3" modu aktifse her kombinasyon kendi en iyi 3 modelini çizer
+      const modelsForThis =
+        CHART_FILTER_MODE === "top3" && v.compositeScores && run.selectedModels.length > 3
+          ? getTopModelsByComposite(v, 3)
+          : fallbackVisible;
+
+      const { traces, layout } = buildChartSpec(v, modelsForThis, isMob, true);
       layout.width = width;
       layout.height = height;
       await Plotly.newPlot(tempDiv, traces, layout, { displayModeBar: false, staticPlot: true });
@@ -1792,26 +2088,32 @@ function handleExportRequest(type) {
   const totalCombos = LAST_RUN.inputWindows.length * LAST_RUN.horizons.length;
 
   if (totalCombos <= 1) {
-    if (type === "csv") downloadSingleViewCsv(view);
+    if (type === "xlsx") downloadSingleViewXlsx(view);
     else downloadSingleViewPng(view, type === "png_mobile" ? "mobile" : "desktop");
     return;
   }
 
-  const isCsv = type === "csv";
+  const isXlsx = type === "xlsx";
   const pngMode = type === "png_mobile" ? "mobile" : "desktop";
   const modeText = type === "png_mobile" ? "Mobil PNG" : "Masaüstü 16:9 PNG";
+  const filterNote =
+    !isXlsx && CHART_FILTER_MODE === "top3"
+      ? " (Aktif <strong>En İyi 3</strong> filtresi nedeniyle her grafik kendi en iyi 3 modelini çizecektir.)"
+      : "";
 
   openModal({
-    icon: isCsv ? "📄" : "🖼️",
-    title: isCsv ? "CSV Dışa Aktarma Seçeneği" : `${modeText} Dışa Aktarma Seçeneği`,
+    icon: isXlsx ? "📊" : "🖼️",
+    title: isXlsx ? "Excel (.xlsx) Dışa Aktarma Seçeneği" : `${modeText} Dışa Aktarma Seçeneği`,
     bodyHtml: `
       <p>Bu çalışmada <strong>${totalCombos} farklı Girdi × Ufuk kombinasyonu</strong> hesaplandı. Hangisini indirmek istersiniz?</p>
       <ul>
-        <li><strong>Yalnızca Açık Olan:</strong> Girdi <strong>${view.inputLen}s</strong> → Ufuk <strong>${view.horizon}s</strong> ${isCsv ? "tablosu" : "grafiği"} indirilir.</li>
+        <li><strong>Yalnızca Açık Olan:</strong> Girdi <strong>${view.inputLen}s</strong> → Ufuk <strong>${view.horizon}s</strong> ${
+          isXlsx ? "tahmin ve hata ölçütleri çok sekmeli .xlsx olarak indirilir." : "grafiği indirilir."
+        }</li>
         <li><strong>Tüm Sonuçlar (${totalCombos} Adet):</strong> ${
-          isCsv
-            ? "Tüm kombinasyonlar tek bir birleşik CSV dosyasında (Girdi ve Ufuk sütunlarıyla) indirilir."
-            : "Tüm grafikler bilgisayar ve telefonda kolayca açılabilen tek bir <strong>.zip</strong> paketi olarak indirilir."
+          isXlsx
+            ? "Tüm kombinasyonların saatlik tahminleri, hata ölçütleri ve çapraz kıyaslama özeti tek bir çok sekmeli <strong>.xlsx</strong> çalışma kitabında indirilir."
+            : `Tüm grafikler rapor/sunum kalitesinde beyaz zeminli tek bir <strong>.zip</strong> paketi olarak indirilir.${filterNote}`
         }</li>
       </ul>
     `,
@@ -1822,7 +2124,7 @@ function handleExportRequest(type) {
         className: "btn btn-secondary",
         onClick: () => {
           closeModal();
-          if (isCsv) downloadSingleViewCsv(view);
+          if (isXlsx) downloadSingleViewXlsx(view);
           else downloadSingleViewPng(view, pngMode);
         },
       },
@@ -1831,7 +2133,7 @@ function handleExportRequest(type) {
         className: "btn",
         onClick: () => {
           closeModal();
-          if (isCsv) downloadAllViewsCsv();
+          if (isXlsx) downloadAllViewsXlsx();
           else downloadAllViewsPngZip(pngMode);
         },
       },
@@ -1914,6 +2216,50 @@ document.getElementById("btn-csv").addEventListener("click", async () => {
   try {
     const rawValues = await parseUploadedFileRaw(file);
     const totalRows = rawValues.length;
+
+    if (totalRows === 0) {
+      openModal({
+        icon: "⚠️",
+        title: "Geçerli Sayısal Veri Bulunamadı",
+        bodyHtml: `<p>Yüklediğiniz dosyada geçerli bir saatlik tüketim sütunu tespit edilemedi. Lütfen dosya yapısını kontrol edip tekrar deneyin.</p>`,
+        actions: [{ label: "Tamam", className: "btn", onClick: closeModal }],
+      });
+      return;
+    }
+
+    // Veri bütünlüğü kontrolleri: %30+ eksik veri veya tamamen sabit düz seri koruması
+    const validNums = rawValues.filter((v) => !Number.isNaN(v));
+    const missingCount = totalRows - validNums.length;
+    const missingRatio = missingCount / totalRows;
+
+    if (missingRatio > 0.3) {
+      openModal({
+        icon: "⚠️",
+        title: "Yüksek Oranda Eksik Veri Tespit Edildi",
+        bodyHtml: `
+          <p>Yüklediğiniz dosyada toplam <strong>${totalRows} satır</strong> içinde <strong>${missingCount} adet (%${fmtTR(missingRatio * 100, 1)})</strong> eksik/boş değer bulunuyor.</p>
+          <p style="margin-top:8px;">%30'dan fazla eksik veri enterpolasyonla doldurulduğunda yapay ve yanıltıcı tahminler üretileceğinden işlem durduruldu. Lütfen eksik satırları tamamlayıp tekrar yükleyin.</p>
+        `,
+        actions: [{ label: "Tamam", className: "btn", onClick: closeModal }],
+      });
+      return;
+    }
+
+    const sMin = Math.min(...validNums);
+    const sMax = Math.max(...validNums);
+    if (sMax - sMin < 1e-6) {
+      openModal({
+        icon: "⚠️",
+        title: "Sabit Veri Serisi (Değişkenlik Yok)",
+        bodyHtml: `
+          <p>Dosyadaki tüm geçerli değerler aynı sabit sayıdan (<strong>${fmtTR(sMin, 2)} ${unit}</strong>) oluşuyor.</p>
+          <p style="margin-top:8px;">Hiç saatlik değişim içermeyen düz bir seri üzerinde anlamlı yük tahmini ve hata kıyaslaması yapılamayacağından işlem durduruldu.</p>
+        `,
+        actions: [{ label: "Tamam", className: "btn", onClick: closeModal }],
+      });
+      return;
+    }
+
     const validWindows = selectedWindows.filter((w) => totalRows >= w);
     const skippedWindows = selectedWindows.filter((w) => totalRows < w);
 
@@ -1922,7 +2268,7 @@ document.getElementById("btn-csv").addEventListener("click", async () => {
         icon: "⚠️",
         title: "Yetersiz Veri Uzunluğu",
         bodyHtml: `
-          <p>Yüklediğiniz dosyada toplam <strong>${totalRows} saatlik</strong> tüketim verisi bulundu.</p>
+          <p>Yüklediğiniz dosyada (baş/son boş satırlar temizlendikten sonra) toplam <strong>${totalRows} saatlik</strong> tüketim verisi bulundu.</p>
           <p style="margin-top:8px;">Seçili girdi pencerelerinin (<strong>${selectedWindows.map((w) => `${w}s`).join(", ")}</strong>) hiçbiri için yeterli satır yok. Lütfen yukarıdaki <strong>Girdi Penceresi</strong> seçimini veri uzunluğunuza uygun olacak şekilde düzeltip tekrar deneyin.</p>
         `,
         actions: [{ label: "Seçimi Düzelt", className: "btn", onClick: closeModal }],
@@ -1951,7 +2297,7 @@ document.getElementById("btn-csv").addEventListener("click", async () => {
         icon: "⚠️",
         title: "Bazı Girdi Pencereleri İçin Veri Yetersiz",
         bodyHtml: `
-          <p>Yüklediğiniz dosyada <strong>${totalRows} saatlik</strong> tüketim verisi bulundu.</p>
+          <p>Yüklediğiniz dosyada toplam <strong>${totalRows} saatlik</strong> tüketim verisi bulundu.</p>
           <ul>
             <li><strong>Yetersiz kalan (atlanacak):</strong> ${skippedWindows.map((w) => `${w} Saat`).join(", ")}</li>
             <li><strong>Hesaplanabilecek geçerli pencereler:</strong> ${validWindows.map((w) => `${w} Saat`).join(", ")}</li>
@@ -2009,13 +2355,16 @@ document.getElementById("btn-demo-epias").addEventListener("click", () => {
 document.getElementById("btn-sample-epias").addEventListener("click", () => {
   const selectedWindows = getSelectedWindows();
   const maxInputHours = selectedWindows.length ? Math.max(...selectedWindows) : 168;
-  const values = makeDemoSeries(Date.now(), maxInputHours + 24);
-  const lines = ["Saat_Indeks,Tuketim_MWh"];
-  values.forEach((v, idx) => lines.push(`${idx + 1},${v}`));
-  triggerDownloadCsv(lines.join("\n"), `ornek_tuketim_${maxInputHours + 24}saat.csv`);
+  const totalLen = maxInputHours + 24;
+  const values = makeDemoSeries(Date.now(), totalLen);
+  const aoa = [["Saat_Indeks", "Tuketim_MWh"]];
+  values.forEach((v, idx) => aoa.push([idx + 1, Number(v)]));
+  const wb = XLSX.utils.book_new();
+  appendSheetAoa(wb, "Ornek Tuketim", aoa);
+  XLSX.writeFile(wb, `ornek_tuketim_${totalLen}saat.xlsx`);
 });
 
-document.getElementById("btn-download-csv").addEventListener("click", () => handleExportRequest("csv"));
+document.getElementById("btn-download-xlsx").addEventListener("click", () => handleExportRequest("xlsx"));
 document.getElementById("btn-png-desktop").addEventListener("click", () => handleExportRequest("png_desktop"));
 document.getElementById("btn-png-mobile").addEventListener("click", () => handleExportRequest("png_mobile"));
 
